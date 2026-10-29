@@ -19,6 +19,7 @@ const geenjutsuApi = {
   // Browser Profile Operations (Camoufox Anti-Detect Engine)
   launchProfile: (profile: any, options?: any) => ipcRenderer.invoke('profiles:launch', profile, options),
   stopProfile: (id: string) => ipcRenderer.invoke('profiles:stop', id),
+  deleteProfile: (id: string) => ipcRenderer.invoke('profiles:delete', id),
   getRunningProfiles: () => ipcRenderer.invoke('profiles:get-running'),
   injectCookies: (profileId: string, cookies: any[]) =>
     ipcRenderer.invoke('profiles:inject-cookies', { profileId, cookies }),

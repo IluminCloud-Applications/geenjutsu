@@ -26,6 +26,7 @@ import { useProfiles } from './context/ProfileContext';
 export const App: React.FC = () => {
   const {
     activeTab,
+    isFolderSidebarOpen,
     isAppLocked,
     testingProxyTarget,
     setTestingProxyTarget,
@@ -54,7 +55,7 @@ export const App: React.FC = () => {
 
       <div className="flex-1 flex overflow-hidden animate-fade-in">
         <PrimarySidebar />
-        {activeTab === 'profiles' && <SecondarySidebar />}
+        {activeTab === 'profiles' && isFolderSidebarOpen && <SecondarySidebar />}
         {activeTab === 'proxies' && <ProxySidebar />}
         {activeTab === 'automations' && <AutomationSidebar />}
         {activeTab === 'tables' && <TableSidebar />}

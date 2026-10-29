@@ -53,6 +53,7 @@ export const pt = {
     trash: 'Mover para Lixeira',
     restore: 'Restaurar',
     permanentDelete: 'Excluir Definitivamente',
+    emptyTrash: 'Esvaziar Lixeira',
     save: 'Salvar',
     cancel: 'Cancelar',
     close: 'Fechar',
@@ -102,6 +103,9 @@ export const pt = {
     deleteTitle: 'Excluir permanentemente?',
     deleteDescription: (name: string) => `O perfil "${name}" será excluído definitivamente. Esta ação não pode ser desfeita.`,
     deleteConfirm: 'Excluir',
+    emptyTrashTitle: 'Esvaziar lixeira?',
+    emptyTrashDescription: 'Todos os perfis na lixeira serão excluídos definitivamente (incluindo dados e containers). Esta ação é irreversível.',
+    emptyTrashConfirm: 'Esvaziar Definitivamente',
   },
 
   // Profile Tags Dropdown

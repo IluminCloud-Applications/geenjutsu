@@ -17,9 +17,19 @@ import { formatCreatedDate, formatLastOpenedDate } from '../../utils/dateFormatt
 
 interface ProfileRowProps {
   profile: any;
+  showNotes?: boolean;
+  showProxy?: boolean;
+  showTags?: boolean;
+  isCompact?: boolean;
 }
 
-export const ProfileRow: React.FC<ProfileRowProps> = ({ profile }) => {
+export const ProfileRow: React.FC<ProfileRowProps> = ({
+  profile,
+  showNotes = true,
+  showProxy = true,
+  showTags = true,
+  isCompact = false,
+}) => {
   const {
     toggleLaunchProfile,
     isProfileEconomy,
@@ -292,15 +302,22 @@ export const ProfileRow: React.FC<ProfileRowProps> = ({ profile }) => {
           contextMenu && 'bg-[var(--table-row-hover)]'
         )}
       >
-        <td className="py-3 px-3 sm:px-5 min-w-[140px]">
+        <td
+          className={clsx(
+            'py-3 min-w-0 transition-colors',
+            isCompact ? 'px-2.5 sm:px-3' : 'px-3 sm:px-5'
+          )}
+        >
           <div className="flex flex-col gap-0.5 min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap min-w-0">
               <i className={clsx(getPlatformIcon(), 'text-[var(--muted)] text-[14px] flex-shrink-0')} />
               <span
                 className={clsx(
                   'text-[12.5px] font-semibold text-[var(--foreground)] tracking-tight truncate transition-all duration-200',
-                  shouldBlurName && 'filter blur-[5px] select-none'
+                  shouldBlurName && 'filter blur-[5px] select-none',
+                  isCompact ? 'max-w-[160px]' : 'max-w-[300px]'
                 )}
+                title={profile.name}
               >
                 {profile.name}
               </span>
@@ -310,7 +327,7 @@ export const ProfileRow: React.FC<ProfileRowProps> = ({ profile }) => {
                   className="inline-flex items-center gap-1 text-[9.5px] font-medium text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.2 rounded flex-shrink-0"
                 >
                   <i className="ri-leaf-line text-[10px]" />
-                  {t.actions.economyBadge || 'Economia'}
+                  <span className="hidden sm:inline">{t.actions.economyBadge || 'Economia'}</span>
                 </span>
               )}
               {profile.isPinned && (
@@ -350,112 +367,151 @@ export const ProfileRow: React.FC<ProfileRowProps> = ({ profile }) => {
               ) : null}
               {renderOsBadges()}
             </div>
-            <div className="flex items-center gap-2 text-[10px] text-[var(--muted)] opacity-75 mt-0.5 ml-6 flex-wrap">
-              <span>{t.table.created}: {formatCreatedDate(profile.createdAt)}</span>
-              <span className="w-0.5 h-0.5 rounded-full bg-[var(--muted)]" />
+
+            <div
+              className={clsx(
+                'flex items-center text-[10px] text-[var(--muted)] opacity-75 mt-0.5 flex-wrap',
+                isCompact ? 'gap-1.5 ml-5' : 'gap-2 ml-6'
+              )}
+            >
+              {!isCompact && <span>{t.table.created}: {formatCreatedDate(profile.createdAt)}</span>}
+              {!isCompact && <span className="w-0.5 h-0.5 rounded-full bg-[var(--muted)]" />}
               <span>{t.table.lastOpened}: {formatLastOpenedDate(profile.lastLaunchedAt, isRunning)}</span>
 
-              {/* Compact Proxy badge when Proxy column is hidden on smaller screens (< lg) */}
-              {(proxyHostDisplay || proxyDisplayName) && (
+              {/* Compact Proxy badge when Proxy column is hidden (!showProxy) */}
+              {!showProxy && (proxyHostDisplay || proxyDisplayName) && (
                 <span
-                  className="lg:hidden inline-flex items-center gap-1 text-[9.5px] font-medium text-[var(--muted-fg)] bg-[var(--muted-bg)] px-1.5 py-0.2 rounded border border-[var(--border)]/70 flex-shrink-0"
+                  className="inline-flex items-center gap-1 text-[9.5px] font-medium text-[var(--muted-fg)] bg-[var(--muted-bg)] px-1.5 py-0.5 rounded border border-[var(--border)]/70 flex-shrink-0"
                   title={proxyHostDisplay}
                 >
                   {proxyCountryCode ? getCountryFlag(proxyCountryCode) : <i className="ri-shield-keyhole-line text-[10px]" />}
-                  <span className={clsx('truncate max-w-[100px]', shouldBlurProxy && 'filter blur-[4px] select-none')}>
+                  <span className={clsx('truncate max-w-[120px]', shouldBlurProxy && 'filter blur-[4px] select-none')}>
                     {proxyDisplayName || proxyHostDisplay}
                   </span>
                 </span>
+              )}
+
+              {/* Compact Tags pills when Tags column is hidden (!showTags) */}
+              {!showTags && profile.tags && profile.tags.length > 0 && (
+                <div className="inline-flex items-center gap-1 flex-wrap">
+                  {profile.tags.slice(0, isCompact ? 1 : 2).map((tag: string, idx: number) => (
+                    <span
+                      key={idx}
+                      className="text-[9.5px] font-medium text-[var(--muted-fg)] bg-[var(--muted-bg)]/80 px-1.5 py-0.5 rounded border border-[var(--border)]/60 truncate max-w-[80px]"
+                    >
+                      #{tag}
+                    </span>
+                  ))}
+                  {profile.tags.length > (isCompact ? 1 : 2) && (
+                    <span
+                      className="text-[9px] font-mono text-[var(--muted)]"
+                      title={profile.tags.slice(isCompact ? 1 : 2).join(', ')}
+                    >
+                      +{profile.tags.length - (isCompact ? 1 : 2)}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           </div>
         </td>
 
-        <td className="hidden xl:table-cell py-3 px-4 text-[12px] text-[var(--muted)] max-w-[200px]">
-          {isEditingNotes ? (
-            <input
-              autoFocus
-              type="text"
-              value={noteValue}
-              onChange={e => setNoteValue(e.target.value)}
-              onBlur={handleSaveNotes}
-              onKeyDown={e => {
-                if (e.key === 'Enter') handleSaveNotes();
-                if (e.key === 'Escape') setIsEditingNotes(false);
-              }}
-              className="w-full bg-[var(--muted-bg)] border border-[var(--border)] rounded-md px-2 py-1 text-[12px] text-[var(--foreground)] focus:outline-none focus:border-red-500/60 focus:ring-1 focus:ring-red-500/10"
-            />
-          ) : (
-            <span
-              onClick={() => {
-                if (!shouldBlurNotes) setIsEditingNotes(true);
-              }}
-              className={clsx(
-                'cursor-text hover:text-[var(--foreground)] transition-colors inline-block w-full truncate',
-                shouldBlurNotes && 'filter blur-[5px] select-none pointer-events-none'
-              )}
-              title={shouldBlurNotes ? undefined : (profile.notes || t.table.clickToEdit)}
-            >
-              {profile.notes || <span className="opacity-25">—</span>}
-            </span>
-          )}
-        </td>
-
-        <td className="hidden lg:table-cell py-3 px-4 whitespace-nowrap">
-          {proxyHostDisplay || proxyDisplayName ? (
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-7 h-7 rounded-lg bg-[var(--muted-bg)] border border-[var(--border)] flex items-center justify-center flex-shrink-0 text-sm shadow-2xs">
-                {proxyCountryCode ? (
-                  getCountryFlag(proxyCountryCode)
-                ) : (
-                  <i className="ri-shield-keyhole-line text-xs text-[var(--muted)]" />
+        {showNotes && (
+          <td className="py-3 px-4 text-[12px] text-[var(--muted)] max-w-[200px]">
+            {isEditingNotes ? (
+              <input
+                autoFocus
+                type="text"
+                value={noteValue}
+                onChange={e => setNoteValue(e.target.value)}
+                onBlur={handleSaveNotes}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') handleSaveNotes();
+                  if (e.key === 'Escape') setIsEditingNotes(false);
+                }}
+                className="w-full bg-[var(--muted-bg)] border border-[var(--border)] rounded-md px-2 py-1 text-[12px] text-[var(--foreground)] focus:outline-none focus:border-red-500/60 focus:ring-1 focus:ring-red-500/10"
+              />
+            ) : (
+              <span
+                onClick={() => {
+                  if (!shouldBlurNotes) setIsEditingNotes(true);
+                }}
+                className={clsx(
+                  'cursor-text hover:text-[var(--foreground)] transition-colors inline-block w-full truncate',
+                  shouldBlurNotes && 'filter blur-[5px] select-none pointer-events-none'
                 )}
-              </div>
+                title={shouldBlurNotes ? undefined : (profile.notes || t.table.clickToEdit)}
+              >
+                {profile.notes || <span className="opacity-25">—</span>}
+              </span>
+            )}
+          </td>
+        )}
 
-              <div className="flex flex-col gap-0.5 min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className={clsx(
-                      'text-[12px] font-semibold text-[var(--foreground)] tracking-tight truncate max-w-[150px] transition-all duration-200',
-                      shouldBlurProxy && 'filter blur-[5px] select-none'
-                    )}
-                  >
-                    {proxyDisplayName || proxyHostDisplay}
-                  </span>
-                  {proxyProtocol && (
-                    <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-[var(--muted-bg)] text-[var(--muted-fg)] border border-[var(--border)] uppercase leading-tight flex-shrink-0">
-                      {proxyProtocol}
-                    </span>
+        {showProxy && (
+          <td className="py-3 px-4 whitespace-nowrap">
+            {proxyHostDisplay || proxyDisplayName ? (
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-7 h-7 rounded-lg bg-[var(--muted-bg)] border border-[var(--border)] flex items-center justify-center flex-shrink-0 text-sm shadow-2xs">
+                  {proxyCountryCode ? (
+                    getCountryFlag(proxyCountryCode)
+                  ) : (
+                    <i className="ri-shield-keyhole-line text-xs text-[var(--muted)]" />
                   )}
                 </div>
 
-                {proxyDisplayName && proxyHostDisplay && (
-                  <span
-                    className={clsx(
-                      'text-[10.5px] font-mono text-[var(--muted)] truncate max-w-[150px] transition-all duration-200',
-                      shouldBlurProxy && 'filter blur-[5px] select-none'
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={clsx(
+                        'text-[12px] font-semibold text-[var(--foreground)] tracking-tight truncate max-w-[150px] transition-all duration-200',
+                        shouldBlurProxy && 'filter blur-[5px] select-none'
+                      )}
+                    >
+                      {proxyDisplayName || proxyHostDisplay}
+                    </span>
+                    {proxyProtocol && (
+                      <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-[var(--muted-bg)] text-[var(--muted-fg)] border border-[var(--border)] uppercase leading-tight flex-shrink-0">
+                        {proxyProtocol}
+                      </span>
                     )}
-                  >
-                    {proxyHostDisplay}
-                  </span>
-                )}
+                  </div>
+
+                  {proxyDisplayName && proxyHostDisplay && (
+                    <span
+                      className={clsx(
+                        'text-[10.5px] font-mono text-[var(--muted)] truncate max-w-[150px] transition-all duration-200',
+                        shouldBlurProxy && 'filter blur-[5px] select-none'
+                      )}
+                    >
+                      {proxyHostDisplay}
+                    </span>
+                  )}
+                </div>
               </div>
-            </div>
-          ) : (
-            <span className="text-[12px] text-[var(--muted)] opacity-25">—</span>
+            ) : (
+              <span className="text-[12px] text-[var(--muted)] opacity-25">—</span>
+            )}
+          </td>
+        )}
+
+        {showTags && (
+          <td className="py-3 px-4">
+            <ProfileTagCell
+              profileId={profile.id}
+              tags={profile.tags || []}
+              onUpdateTags={newTags => updateProfile({ id: profile.id, tags: newTags })}
+              allAppTags={allAppTags}
+            />
+          </td>
+        )}
+
+        <td
+          className={clsx(
+            'sticky right-0 z-10 bg-[var(--card)] group-hover:bg-[var(--table-row-hover)] py-3 text-right whitespace-nowrap transition-colors flex-shrink-0 shadow-[-8px_0_12px_-6px_rgba(0,0,0,0.06)]',
+            isCompact ? 'px-2 sm:px-3 w-[100px]' : 'px-3 sm:px-4 w-36 min-w-[124px]'
           )}
-        </td>
-
-        <td className="hidden md:table-cell py-3 px-4">
-          <ProfileTagCell
-            profileId={profile.id}
-            tags={profile.tags || []}
-            onUpdateTags={newTags => updateProfile({ id: profile.id, tags: newTags })}
-            allAppTags={allAppTags}
-          />
-        </td>
-
-        <td className="sticky right-0 z-10 bg-[var(--card)] group-hover:bg-[var(--table-row-hover)] py-3 px-3 sm:px-4 text-right whitespace-nowrap w-36 min-w-[124px] transition-colors shadow-[-8px_0_12px_-6px_rgba(0,0,0,0.06)]">
+        >
           <div className="inline-flex items-center justify-end gap-1.5 w-full">
             {profile.isTrash ? (
               <Button variant="secondary" size="sm" onClick={() => restoreFromTrash(profile.id)}>
@@ -468,7 +524,10 @@ export const ProfileRow: React.FC<ProfileRowProps> = ({ profile }) => {
                 icon="ri-fire-fill text-amber-500 animate-pulse"
                 onClick={() => setIsWarmupModalOpen(true)}
                 title={t.actions.warmingTooltip || 'Perfil em processo de aquecimento. Clique para ver ou interromper.'}
-                className="min-w-[96px] border-amber-500/35 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 hover:border-amber-500/50 font-semibold cursor-pointer"
+                className={clsx(
+                  'border-amber-500/35 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 hover:border-amber-500/50 font-semibold cursor-pointer text-xs',
+                  isCompact ? 'min-w-[80px] px-2' : 'min-w-[96px]'
+                )}
               >
                 {t.actions.warming || 'Aquecendo'}
               </Button>
@@ -478,7 +537,10 @@ export const ProfileRow: React.FC<ProfileRowProps> = ({ profile }) => {
                 size="sm"
                 icon="ri-loader-4-line animate-spin"
                 disabled
-                className="min-w-[84px] opacity-90"
+                className={clsx(
+                  'opacity-90 text-xs',
+                  isCompact ? 'min-w-[70px] px-2' : 'min-w-[84px]'
+                )}
               >
                 {t.actions.launching || 'Abrindo...'}
               </Button>
@@ -486,26 +548,39 @@ export const ProfileRow: React.FC<ProfileRowProps> = ({ profile }) => {
               <>
                 {isRunning && isAndroid && (
                   <>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      icon="ri-download-cloud-2-line text-blue-500"
-                      onClick={() => setIsInstallApkModalOpen(true)}
-                      title="Instalar Aplicativos (APK / XAPK)"
-                      className="px-2 font-medium"
-                    >
-                      APK
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      icon="ri-mac-line text-emerald-500"
-                      onClick={() => window.geenjutsuApi?.openAndroidScreen?.(profile.id)}
-                      title="Abrir Tela (scrcpy)"
-                      className="px-2.5 font-medium"
-                    >
-                      Tela
-                    </Button>
+                    {!isCompact ? (
+                      <>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          icon="ri-download-cloud-2-line text-blue-500"
+                          onClick={() => setIsInstallApkModalOpen(true)}
+                          title="Instalar Aplicativos (APK / XAPK)"
+                          className="px-2 font-medium text-[11px]"
+                        >
+                          APK
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          icon="ri-mac-line text-emerald-500"
+                          onClick={() => window.geenjutsuApi?.openAndroidScreen?.(profile.id)}
+                          title="Abrir Tela (scrcpy)"
+                          className="px-2.5 font-medium text-[11px]"
+                        >
+                          Tela
+                        </Button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => window.geenjutsuApi?.openAndroidScreen?.(profile.id)}
+                        title="Abrir Tela (scrcpy)"
+                        className="w-7 h-7 flex items-center justify-center rounded-md border border-[var(--border)] bg-[var(--muted-bg)] text-emerald-500 hover:bg-emerald-500/10 hover:border-emerald-500/30 transition-colors cursor-pointer flex-shrink-0"
+                      >
+                        <i className="ri-mac-line text-xs" />
+                      </button>
+                    )}
                   </>
                 )}
                 <Button
@@ -513,7 +588,7 @@ export const ProfileRow: React.FC<ProfileRowProps> = ({ profile }) => {
                   size="sm"
                   icon={isRunning ? 'ri-stop-fill' : 'ri-play-fill'}
                   onClick={() => toggleLaunchProfile(profile.id)}
-                  className="min-w-[76px]"
+                  className={clsx(isCompact ? 'min-w-[68px] px-2 text-xs' : 'min-w-[76px]')}
                 >
                   {isRunning ? t.actions.stop : t.actions.start}
                 </Button>
@@ -524,7 +599,7 @@ export const ProfileRow: React.FC<ProfileRowProps> = ({ profile }) => {
               trigger={
                 <button
                   type="button"
-                  className="w-7 h-7 flex items-center justify-center text-[var(--muted)] hover:text-[var(--foreground)] rounded-md hover:bg-[var(--muted-bg)] transition-colors cursor-pointer"
+                  className="w-7 h-7 flex items-center justify-center text-[var(--muted)] hover:text-[var(--foreground)] rounded-md hover:bg-[var(--muted-bg)] transition-colors cursor-pointer flex-shrink-0"
                 >
                   <i className="ri-more-2-fill text-sm leading-none" />
                 </button>

@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
 import { execFileSync, execSync } from 'child_process';
 import { fileURLToPath } from 'url';
 
@@ -339,6 +340,10 @@ function generateInitAndVendorConfigs() {
     '',
     'on post-fs-data',
     '    setprop sys.use_memfd 1',
+    '    mkdir /data/misc/adb 0755 system shell',
+    '    chmod 0755 /data/misc/adb',
+    '    chmod 0644 /data/misc/adb/adb_keys',
+    '    chown system shell /data/misc/adb/adb_keys',
     '    rm /data/misc/apexdata/com.android.tethering/misc/ethernet/ipconfig.txt',
     '    exec - system system -- /vendor/bin/ipconfigstore',
     '    exec - root root -- /vendor/bin/device_init early',
@@ -352,9 +357,12 @@ function generateInitAndVendorConfigs() {
     '',
     'on boot',
     '    setprop ServiceManager.wait_for_hwservicemanager false',
+    '    setprop service.adb.tcp.port 5555',
+    '    start adbd',
     '',
     'on property:sys.boot_completed=1',
     '    start vendor.device_profile',
+    '    start adbd',
     '',
     'service vendor.device_profile /vendor/bin/device_init boot',
     '    user root',
@@ -373,9 +381,10 @@ function generateInitAndVendorConfigs() {
   writeOverlayFile('vendor/etc/init/init.exynos2200.rc', initExynosRc, 0o644);
   writeOverlayFile('vendor/etc/init/hw/init.exynos2200.rc', initExynosRc, 0o644);
 
-  const adbKeyPub = path.join(process.env.HOME || '/home/celio', '.android/adbkey.pub');
+  const homeDir = process.env.HOME || os.homedir();
+  const adbKeyPub = path.join(homeDir, '.android/adbkey.pub');
   if (fs.existsSync(adbKeyPub)) {
-    writeOverlayFile('data/misc/adb/adb_keys', fs.readFileSync(adbKeyPub), 0o640);
+    writeOverlayFile('data/misc/adb/adb_keys', fs.readFileSync(adbKeyPub), 0o644);
   }
 
   const gpuConfigSh = [
@@ -822,31 +831,58 @@ function writeDockerfileAndBuild() {
 
   fs.writeFileSync(path.join(ROOT_DIR, 'Dockerfile'), dockerfile);
 
+  const dockerEnv = {
+    ...process.env,
+    ...(process.platform === 'linux' && fs.existsSync('/var/run/docker.sock')
+      ? { DOCKER_HOST: 'unix:///var/run/docker.sock', DOCKER_CONTEXT: 'default' }
+      : {}),
+  };
+
   console.log('[6/6] Building Docker image geenjutsu/android12-camoufox:latest...');
   execSync('docker build -t geenjutsu/android12-camoufox:latest .', {
     cwd: ROOT_DIR,
     stdio: 'inherit',
+    env: dockerEnv,
   });
-  console.log('Successfully built geenjutsu/android12-camoufox:latest!');
+
+  execSync('docker tag geenjutsu/android12-camoufox:latest ghcr.io/ilumincloud-applications/geenjutsu-android:1.0', {
+    cwd: ROOT_DIR,
+    stdio: 'inherit',
+    env: dockerEnv,
+  });
+  execSync('docker tag geenjutsu/android12-camoufox:latest ghcr.io/ilumincloud-applications/geenjutsu-android:latest', {
+    cwd: ROOT_DIR,
+    stdio: 'inherit',
+    env: dockerEnv,
+  });
+
+  console.log('Successfully built and tagged geenjutsu/android12-camoufox:latest and ghcr.io/ilumincloud-applications/geenjutsu-android:1.0!');
 }
 
 function ensureInspectFiles() {
+  const dockerEnv = {
+    ...process.env,
+    ...(process.platform === 'linux' && fs.existsSync('/var/run/docker.sock')
+      ? { DOCKER_HOST: 'unix:///var/run/docker.sock', DOCKER_CONTEXT: 'default' }
+      : {}),
+  };
+
   if (!fs.existsSync(path.join(INSPECT_DIR, 'system-build.prop')) ||
       !fs.existsSync(path.join(INSPECT_DIR, 'libndk_translation64.so'))) {
     console.log('[0/6] Extracting base files from redroid/redroid:12.0.0-latest to /tmp/redroid-inspect...');
     ensureDir(INSPECT_DIR);
-    const cid = execSync('docker create redroid/redroid:12.0.0-latest').toString().trim();
-    execSync(`docker cp ${cid}:/vendor ${INSPECT_DIR}/vendor`);
-    execSync(`docker cp ${cid}:/system/build.prop ${INSPECT_DIR}/system-build.prop`);
-    execSync(`docker cp ${cid}:/system/product/etc/build.prop ${INSPECT_DIR}/product-build.prop`);
-    execSync(`docker cp ${cid}:/system/system_ext/etc/build.prop ${INSPECT_DIR}/system_ext-build.prop`);
-    execSync(`docker cp ${cid}:/system/etc/init ${INSPECT_DIR}/system-init`);
-    execSync(`docker cp ${cid}:/init.environ.rc ${INSPECT_DIR}/init.environ.rc`);
-    execSync(`docker cp ${cid}:/system/lib64/libndk_translation.so ${INSPECT_DIR}/libndk_translation64.so`);
-    execSync(`docker cp ${cid}:/system/lib64/libsensorservice.so ${INSPECT_DIR}/libsensorservice64.so`);
-    execSync(`docker cp ${cid}:/system/apex/com.android.art/lib64/libjavacore.so ${INSPECT_DIR}/libjavacore64.so`);
-    execSync(`docker cp ${cid}:/system/apex/com.android.art/lib/libjavacore.so ${INSPECT_DIR}/libjavacore32.so`);
-    execSync(`docker rm ${cid}`);
+    const cid = execSync('docker create redroid/redroid:12.0.0-latest', { env: dockerEnv }).toString().trim();
+    execSync(`docker cp ${cid}:/vendor ${INSPECT_DIR}/vendor`, { env: dockerEnv });
+    execSync(`docker cp ${cid}:/system/build.prop ${INSPECT_DIR}/system-build.prop`, { env: dockerEnv });
+    execSync(`docker cp ${cid}:/system/product/etc/build.prop ${INSPECT_DIR}/product-build.prop`, { env: dockerEnv });
+    execSync(`docker cp ${cid}:/system/system_ext/etc/build.prop ${INSPECT_DIR}/system_ext-build.prop`, { env: dockerEnv });
+    execSync(`docker cp ${cid}:/system/etc/init ${INSPECT_DIR}/system-init`, { env: dockerEnv });
+    execSync(`docker cp ${cid}:/init.environ.rc ${INSPECT_DIR}/init.environ.rc`, { env: dockerEnv });
+    execSync(`docker cp ${cid}:/system/lib64/libndk_translation.so ${INSPECT_DIR}/libndk_translation64.so`, { env: dockerEnv });
+    execSync(`docker cp ${cid}:/system/lib64/libsensorservice.so ${INSPECT_DIR}/libsensorservice64.so`, { env: dockerEnv });
+    execSync(`docker cp ${cid}:/system/apex/com.android.art/lib64/libjavacore.so ${INSPECT_DIR}/libjavacore64.so`, { env: dockerEnv });
+    execSync(`docker cp ${cid}:/system/apex/com.android.art/lib/libjavacore.so ${INSPECT_DIR}/libjavacore32.so`, { env: dockerEnv });
+    execSync(`docker rm ${cid}`, { env: dockerEnv });
   }
 }
 

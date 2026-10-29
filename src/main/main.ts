@@ -551,6 +551,30 @@ app.whenReady().then(() => {
     }
   });
 
+  ipcMain.handle('profiles:delete', async (_, profileId: string) => {
+    try {
+      if (!profileId) return { success: false, error: 'ID do perfil não informado' };
+      console.log(`[Main] Excluindo perfil "${profileId}" definitivamente (solicitado pelo usuário na lixeira)...`);
+
+      // 1. Se for Android, remove container Docker e volume /data
+      await RedroidManager.deleteProfile(profileId);
+
+      // 2. Se for Camoufox, fecha e remove o diretório do perfil
+      await CamoufoxManager.deleteProfile(profileId);
+
+      // 3. Atualiza persistência local
+      const data = DataStore.read();
+      const updatedProfiles = (data.profiles || []).filter((p: any) => p.id !== profileId);
+      DataStore.write({ profiles: updatedProfiles });
+
+      console.log(`[Main] Perfil "${profileId}" excluído definitivamente.`);
+      return { success: true };
+    } catch (err: any) {
+      console.error(`[Main] Erro ao excluir perfil "${profileId}":`, err);
+      return { success: false, error: err?.message };
+    }
+  });
+
   ipcMain.handle('profiles:get-running', async () => {
     const browserIds = CamoufoxManager.getRunningProfileIds();
     const androidIds = await RedroidManager.getRunningProfileIds();
@@ -1022,6 +1046,13 @@ app.whenReady().then(() => {
 
   // Start automatic warmup scheduler (daily 24h & active interval)
   WarmupScheduler.start();
+
+  // Early validation and auto-repair of network/kernel modules (veth, netfilter) on Linux
+  if (process.platform === 'linux') {
+    DependencyService.checkAll().catch(err => {
+      console.warn('[Main] Aviso na checagem de módulos do Linux:', err);
+    });
+  }
 
   setupTray();
   createWindow();

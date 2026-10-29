@@ -59,11 +59,13 @@ export class RedroidManager {
 
   private static execAsync(command: string, timeoutMs = 30000): Promise<{ stdout: string; stderr: string; code: number }> {
     return new Promise((resolve) => {
+      const isLinux = process.platform === 'linux';
+      const hasDockerSock = isLinux && fs.existsSync('/var/run/docker.sock');
       exec(command, {
         timeout: timeoutMs,
         env: {
           ...process.env,
-          ...(process.platform === 'linux' ? { DOCKER_CONTEXT: 'default' } : {}),
+          ...(hasDockerSock ? { DOCKER_HOST: 'unix:///var/run/docker.sock', DOCKER_CONTEXT: 'default' } : {}),
         },
       }, (error, stdout, stderr) => {
         resolve({
@@ -73,6 +75,106 @@ export class RedroidManager {
         });
       });
     });
+  }
+
+  /**
+   * Auto-recuperação universal de módulos de rede do kernel Linux (veth, iptables, netfilter)
+   * Garante funcionamento contínuo mesmo após reboot do computador em qualquer distribuição.
+   */
+  private static async recoverLinuxNetworkModules(): Promise<void> {
+    if (process.platform !== 'linux') return;
+    try {
+      console.log('[RedroidManager] Recuperando módulos de rede do kernel Linux (veth, iptables, netfilter)...');
+      await this.execAsync(
+        'modprobe veth xt_tcpudp iptable_nat xt_nat nf_nat br_netfilter 2>/dev/null || ' +
+        'sudo -n modprobe veth xt_tcpudp iptable_nat xt_nat nf_nat br_netfilter 2>/dev/null || true',
+        5000
+      );
+
+      const lsmod = await this.execAsync('lsmod');
+      if (!lsmod.stdout.includes('veth')) {
+        await this.execAsync(
+          'pkexec bash -c "modprobe veth xt_tcpudp iptable_nat xt_nat nf_nat br_netfilter 2>/dev/null; ' +
+          'mkdir -p /etc/modules-load.d && printf \'veth\\nxt_tcpudp\\niptable_nat\\nxt_nat\\nnf_nat\\nbr_netfilter\\n\' > /etc/modules-load.d/docker-netfilter.conf" 2>/dev/null || true',
+          15000
+        );
+      }
+    } catch (err) {
+      console.warn('[RedroidManager] Aviso na recuperação de módulos de rede Linux:', err);
+    }
+  }
+
+  /**
+   * Garante a existência do par de chaves ADB (~/.android/adbkey / adbkey.pub) no host,
+   * gerando-o automaticamente no primeiro uso para qualquer usuário do sistema.
+   */
+  private static async ensureHostAdbKey(): Promise<string | null> {
+    const adbDir = path.join(os.homedir(), '.android');
+    const adbKeyPub = path.join(adbDir, 'adbkey.pub');
+    if (fs.existsSync(adbKeyPub)) {
+      return adbKeyPub;
+    }
+
+    try {
+      if (!fs.existsSync(adbDir)) {
+        fs.mkdirSync(adbDir, { recursive: true });
+      }
+      await this.execAsync('adb start-server', 5000);
+      if (fs.existsSync(adbKeyPub)) {
+        return adbKeyPub;
+      }
+      await this.execAsync(`adb keygen "${path.join(adbDir, 'adbkey')}"`, 5000);
+      if (fs.existsSync(adbKeyPub)) {
+        return adbKeyPub;
+      }
+    } catch {}
+
+    return fs.existsSync(adbKeyPub) ? adbKeyPub : null;
+  }
+
+  /**
+   * Injeta e autoriza a chave pública do host no container com permissões estritas (0644 system:shell),
+   * habilita globalmente o ADB e assegura que adbd esteja ativo na porta TCP 5555.
+   */
+  private static async injectAndAuthorizeAdbKey(containerId: string): Promise<void> {
+    try {
+      const pubKeyPath = await this.ensureHostAdbKey();
+      if (pubKeyPath && fs.existsSync(pubKeyPath)) {
+        const keyContent = fs.readFileSync(pubKeyPath, 'utf8').trim();
+        if (keyContent) {
+          const escaped = keyContent.replace(/'/g, "'\\''");
+          await this.execAsync(
+            `docker exec ${containerId} sh -c "` +
+            `mkdir -p /data/misc/adb 2>/dev/null; ` +
+            `printf '%s\\n' '${escaped}' > /data/misc/adb/adb_keys; ` +
+            `chmod 755 /data/misc/adb 2>/dev/null; ` +
+            `chmod 644 /data/misc/adb/adb_keys 2>/dev/null; ` +
+            `chown -R system:shell /data/misc/adb 2>/dev/null; ` +
+            `settings put global adb_enabled 1 2>/dev/null; ` +
+            `setprop service.adb.tcp.port 5555; ` +
+            `setprop ctl.restart adbd; ` +
+            `true"`,
+            6000
+          );
+          return;
+        }
+      }
+    } catch (err) {
+      console.warn('[RedroidManager] Aviso ao autorizar adbkey no container:', err);
+    }
+
+    await this.execAsync(
+      `docker exec ${containerId} sh -c "` +
+      `mkdir -p /data/misc/adb 2>/dev/null; ` +
+      `chmod 755 /data/misc/adb 2>/dev/null; ` +
+      `chmod 644 /data/misc/adb/adb_keys 2>/dev/null; ` +
+      `chown -R system:shell /data/misc/adb 2>/dev/null; ` +
+      `settings put global adb_enabled 1 2>/dev/null; ` +
+      `setprop service.adb.tcp.port 5555; ` +
+      `setprop ctl.restart adbd; ` +
+      `true"`,
+      5000
+    );
   }
 
   static isInstanceRunning(profileId: string): boolean {
@@ -102,10 +204,14 @@ export class RedroidManager {
   private static getDockerBinderFlags(): string {
     if (process.platform !== 'linux') return '';
 
+    // Se o kernel suporta binderfs (Linux 5.x/6.x/7.x), o container Redroid com flag --privileged
+    // monta e gerencia autonomamente o seu próprio /dev/binderfs.
+    // Tentar mapear links simbólicos do host causa 'No such device or address' (ENODEV).
     if (fs.existsSync('/dev/binderfs')) {
       return '';
     }
 
+    // Apenas em caso de nós de caractere reais em /dev sem binderfs
     const flags: string[] = [];
     const nodes = ['binder', 'hwbinder', 'vndbinder'];
 
@@ -155,6 +261,97 @@ export class RedroidManager {
     return ANDROID_STEALTH_CONFIG.LOCAL_IMAGE;
   }
 
+  /**
+   * Verifica se uma porta TCP está livre para bind no host em 0.0.0.0
+   */
+  private static isPortAvailable(port: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const server = net.createServer();
+      server.unref();
+      server.once('error', () => {
+        resolve(false);
+      });
+      server.once('listening', () => {
+        server.close(() => {
+          resolve(true);
+        });
+      });
+      server.listen(port, '0.0.0.0');
+    });
+  }
+
+  /**
+   * Verifica se uma porta ADB está totalmente desimpedida para uso do Android
+   */
+  private static async isAdbPortFree(port: number, excludeProfileId?: string): Promise<boolean> {
+    for (const [pId, info] of this.runningProfiles.entries()) {
+      if (pId !== excludeProfileId && info.adbPort === port) {
+        return false;
+      }
+    }
+    return await this.isPortAvailable(port);
+  }
+
+  /**
+   * Obtém dinamicamente a porta ADB do host mapeada para a porta 5555 do container Docker.
+   * Se requireActive for true, exige que a porta esteja ativamente publicada via docker port.
+   */
+  private static async getContainerMappedAdbPort(containerName: string, requireActive = false): Promise<number | null> {
+    const res = await this.execAsync(`docker port ${containerName} 5555/tcp`);
+    if (res.code === 0 && res.stdout) {
+      const match = res.stdout.match(/:(\d+)/);
+      if (match) {
+        return parseInt(match[1], 10);
+      }
+    }
+
+    if (requireActive) {
+      return null;
+    }
+
+    const inspectRes = await this.execAsync(
+      `docker inspect ${containerName} --format '{{(index (index .HostConfig.PortBindings "5555/tcp") 0).HostPort}}'`
+    );
+    if (inspectRes.code === 0 && inspectRes.stdout.trim()) {
+      const p = parseInt(inspectRes.stdout.trim(), 10);
+      if (!isNaN(p) && p > 0) return p;
+    }
+
+    return null;
+  }
+
+  /**
+   * Encontra com segurança uma porta livre para o serviço ADB do perfil
+   */
+  private static async findFreeAdbPort(preferredPort?: number, profileId?: string): Promise<number> {
+    if (preferredPort && preferredPort >= 1024 && preferredPort <= 65535) {
+      if (await this.isAdbPortFree(preferredPort, profileId)) {
+        return preferredPort;
+      }
+    }
+
+    let base = this.baseAdbPort;
+    if (profileId) {
+      let hash = 0;
+      for (let i = 0; i < profileId.length; i++) {
+        hash = (hash * 31 + profileId.charCodeAt(i)) % 1000;
+      }
+      base = this.baseAdbPort + Math.abs(hash);
+    }
+
+    if (await this.isAdbPortFree(base, profileId)) {
+      return base;
+    }
+
+    for (let p = this.baseAdbPort; p < this.baseAdbPort + 2000; p++) {
+      if (await this.isAdbPortFree(p, profileId)) {
+        return p;
+      }
+    }
+
+    return this.baseAdbPort + Math.floor(Math.random() * 2000);
+  }
+
   static async launchProfile(profile: Profile): Promise<{ success: boolean; error?: string; adbPort?: number }> {
     const profileId = profile.id;
     try {
@@ -163,15 +360,112 @@ export class RedroidManager {
       const containerName = `geenjutsu-android-${profileId}`;
       const volumeName = `geenjutsu-android-data-${profileId}`;
 
-      // Calcula ou atribui a porta ADB isolada para este perfil
-      let adbPort = profile.adbPort;
-      if (!adbPort || adbPort < 1024) {
-        let hash = 0;
-        for (let i = 0; i < profileId.length; i++) {
-          hash = (hash * 31 + profileId.charCodeAt(i)) % 1000;
+      // 1. Verifica se o container já existe no Docker
+      const inspectCheck = await this.execAsync(`docker inspect --format '{{.State.Status}}' ${containerName}`);
+      const containerExists = inspectCheck.code === 0;
+      const containerStatus = containerExists ? inspectCheck.stdout.trim() : '';
+
+      // Se o container já está RODANDO no Docker (ex: após reabrir a janela/aplicativo)
+      if (containerExists && containerStatus === 'running') {
+        console.log(`[RedroidManager] Container ${containerName} já está ativo no Docker. Vinculando sessão...`);
+        const mappedPort = await this.getContainerMappedAdbPort(containerName);
+        const resolvedPort = mappedPort || profile.adbPort || this.baseAdbPort;
+
+        const runningInfo: RunningContainerInfo = {
+          profileId,
+          containerId: containerName,
+          adbPort: resolvedPort,
+          startedAt: Date.now(),
+        };
+        this.runningProfiles.set(profileId, runningInfo);
+
+        await this.execAsync(`adb connect 127.0.0.1:${resolvedPort}`, 3000);
+        for (let i = 0; i < 10; i++) {
+          const st = await this.execAsync(`adb -s 127.0.0.1:${resolvedPort} get-state`, 2000);
+          if (st.stdout.trim() === 'device') break;
+          await new Promise(r => setTimeout(r, 400));
         }
-        adbPort = this.baseAdbPort + Math.abs(hash);
+        await this.spawnScrcpy(profile, resolvedPort, runningInfo);
+        this.emitter.emit('status_changed', { profileId, status: 'running' });
+
+        return { success: true, adbPort: resolvedPort };
       }
+
+      // Se o container existe mas está PARADO (ex: após reiniciar o computador ou fechar o app)
+      // Tenta iniciar com "docker start" mantendo o container e a porta originais intactos
+      if (containerExists) {
+        console.log(`[RedroidManager] Container ${containerName} encontrado em estado "${containerStatus}". Tentando iniciar com docker start...`);
+        const mappedPort = await this.getContainerMappedAdbPort(containerName);
+
+        let canStartDirectly = true;
+        if (mappedPort) {
+          const isPortFree = await this.isPortAvailable(mappedPort);
+          if (!isPortFree) {
+            console.warn(`[RedroidManager] Porta mapeada anterior (${mappedPort}) está ocupada no host por outro processo. Recriando container com porta livre...`);
+            canStartDirectly = false;
+          }
+        }
+
+        if (canStartDirectly) {
+          let startRes = await this.execAsync(`docker start ${containerName}`, 15000);
+          const startErr = startRes.stderr || startRes.stdout;
+          if (startRes.code !== 0 && (
+            startErr.includes('Unable to enable DNAT rule') ||
+            startErr.includes('rule in chain DOCKER') ||
+            startErr.includes('missing kernel module') ||
+            startErr.includes('failed to set up container networking') ||
+            startErr.includes('operation not supported') ||
+            startErr.includes('network bridge') ||
+            startErr.includes('veth')
+          )) {
+            console.warn(`[RedroidManager] Falha de rede/iptables no docker start. Auto-recuperando módulos de rede Linux...`);
+            await this.recoverLinuxNetworkModules();
+            await new Promise(r => setTimeout(r, 1000));
+            startRes = await this.execAsync(`docker start ${containerName}`, 15000);
+          }
+
+          if (startRes.code === 0) {
+            const activePort = await this.getContainerMappedAdbPort(containerName, true);
+            if (activePort) {
+              console.log(`[RedroidManager] Container ${containerName} iniciado com sucesso via docker start (Porta ADB: ${activePort}).`);
+
+              try {
+                const storeData = DataStore.read();
+                const updated = (storeData.profiles || []).map((p: any) =>
+                  p.id === profile.id ? { ...p, adbPort: activePort } : p
+                );
+                DataStore.write({ profiles: updated });
+              } catch {}
+
+              const runningInfo: RunningContainerInfo = {
+                profileId,
+                containerId: containerName,
+                adbPort: activePort,
+                startedAt: Date.now(),
+              };
+              this.runningProfiles.set(profileId, runningInfo);
+
+              this.connectAdbAndLaunchDisplay(profile, activePort, runningInfo).catch(err => {
+                console.error('[RedroidManager] Erro no boot/scrcpy:', err);
+              });
+
+              return { success: true, adbPort: activePort };
+            } else {
+              console.warn(`[RedroidManager] Container ${containerName} iniciou mas sem portas ativas na rede bridge do host. Recriando container com rede reconfigurada...`);
+            }
+          }
+
+          console.warn(`[RedroidManager] docker start falhou (${startRes.stderr || startRes.stdout}). O container será recriado preservando o volume de dados.`);
+        }
+
+        // Se a porta estava ocupada ou o docker start falhou, remove APENAS o container para recriá-lo com porta livre.
+        // O volume -v ${volumeName}:/data é mantido 100% intacto, preservando todos os dados e apps!
+        await this.execAsync(`docker rm -f ${containerName}`, 10000);
+        await new Promise(r => setTimeout(r, 400));
+      }
+
+      // Container precisa ser criado (primeira execução ou recriação por porta em conflito)
+      let adbPort = await this.findFreeAdbPort(profile.adbPort, profileId);
 
       // Inicia proxy bridge se configurado no perfil
       let proxyForwarder: ProxyForwarder | undefined;
@@ -193,13 +487,6 @@ export class RedroidManager {
         } catch (err: any) {
           console.error('[RedroidManager] Falha ao iniciar proxy bridge local:', err);
         }
-      }
-
-      // Se já existe um container para esse perfil, remove o container existente para recriar
-      // com as flags e portas atualizadas (o volume nomeado /data persiste 100% dos apps e dados)
-      const inspectCheck = await this.execAsync(`docker inspect ${containerName}`);
-      if (inspectCheck.code === 0) {
-        await this.execAsync(`docker rm -f ${containerName}`);
       }
 
       const stealthImage = await this.resolveStealthImage();
@@ -235,12 +522,12 @@ export class RedroidManager {
         (profile as any).imei = imei;
       }
 
-      // Sincroniza identificadores gerados no DataStore
+      // Sincroniza identificadores gerados e adbPort no DataStore
       try {
         const storeData = DataStore.read();
         const updated = (storeData.profiles || []).map((p: any) =>
           p.id === profile.id
-            ? { ...p, macAddress, serialNumber, androidId, imei }
+            ? { ...p, macAddress, serialNumber, androidId, imei, adbPort }
             : p
         );
         DataStore.write({ profiles: updated });
@@ -278,29 +565,66 @@ export class RedroidManager {
 
       const driFlag = fs.existsSync('/dev/dri') ? '--device /dev/dri:/dev/dri' : '';
 
-      const dockerCmd = [
-        'docker run -d',
-        `--name ${containerName}`,
-        '--privileged',
-        this.getDockerBinderFlags(),
-        driFlag,
-        `-v ${volumeName}:/data`,
-        `-p ${adbPort}:5555`,
-        `--mac-address ${macAddress}`,
-        '--shm-size=1g',
-        stealthImage,
-        `androidboot.redroid_width=${width}`,
-        `androidboot.redroid_height=${height}`,
-        `androidboot.redroid_dpi=${dpi}`,
-        'androidboot.redroid_fps=60',
-        'ro.adb.secure=0',
-        ...gpuArgs,
-        ...proxyBootArgs,
-        ...customBootArgs,
-      ].filter(Boolean).join(' ');
+      // Tenta executar docker run com retry em caso de porta ocupada inesperada
+      let runResult: { stdout: string; stderr: string; code: number } = { stdout: '', stderr: '', code: 1 };
+      let attempts = 0;
+      const maxAttempts = 3;
 
-      console.log(`[RedroidManager] Iniciando container Android Stealth para "${profile.name}" (Imagem: ${stealthImage})...`);
-      const runResult = await this.execAsync(dockerCmd);
+      while (attempts < maxAttempts) {
+        attempts++;
+
+        const dockerCmd = [
+          'docker run -d',
+          `--name ${containerName}`,
+          '--privileged',
+          this.getDockerBinderFlags(),
+          driFlag,
+          `-v ${volumeName}:/data`,
+          `-p ${adbPort}:5555`,
+          `--mac-address ${macAddress}`,
+          '--shm-size=1g',
+          stealthImage,
+          `androidboot.redroid_width=${width}`,
+          `androidboot.redroid_height=${height}`,
+          `androidboot.redroid_dpi=${dpi}`,
+          'androidboot.redroid_fps=60',
+          'ro.adb.secure=0',
+          ...gpuArgs,
+          ...proxyBootArgs,
+          ...customBootArgs,
+        ].filter(Boolean).join(' ');
+
+        console.log(`[RedroidManager] Tentativa ${attempts}: Iniciando container Android Stealth para "${profile.name}" (Porta ADB: ${adbPort})...`);
+        runResult = await this.execAsync(dockerCmd);
+
+        if (runResult.code === 0) {
+          break;
+        }
+
+        const err = runResult.stderr || runResult.stdout;
+        if (err.includes('address already in use') || err.includes('port is already allocated')) {
+          console.warn(`[RedroidManager] Porta ${adbPort} estava ocupada inesperadamente (${err}). Alocando nova porta livre...`);
+          await this.execAsync(`docker rm -f ${containerName}`, 5000);
+          await new Promise(r => setTimeout(r, 400));
+          adbPort = await this.findFreeAdbPort(adbPort + 1, profileId);
+        } else if (
+          err.includes('Unable to enable DNAT rule') ||
+          err.includes('rule in chain DOCKER') ||
+          err.includes('missing kernel module') ||
+          err.includes('failed to set up container networking') ||
+          err.includes('operation not supported') ||
+          err.includes('network bridge') ||
+          err.includes('veth')
+        ) {
+          console.warn(`[RedroidManager] Falha de rede/iptables detectada no Docker daemon. Executando auto-recuperação das regras de rede Linux...`);
+          await this.execAsync(`docker rm -f ${containerName}`, 5000);
+          await this.recoverLinuxNetworkModules();
+          await new Promise(r => setTimeout(r, 1000));
+        } else {
+          break;
+        }
+      }
+
       if (runResult.code !== 0) {
         const errMsg = runResult.stderr || runResult.stdout || 'Falha ao iniciar container Android Stealth';
         console.error(`[RedroidManager] Erro no docker run para ${profile.name}:`, errMsg);
@@ -371,28 +695,20 @@ export class RedroidManager {
     const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
     console.log(`[RedroidManager] Boot do Android Stealth concluído em ${elapsed}s para ${profile.name}!`);
 
-    // 2. Garante adbd ativo e injeta a chave de autenticação ADB do host (evita status offline/unauthorized)
-    await this.execAsync(
-      `docker exec ${info.containerId} sh -c "` +
-      `settings put global adb_enabled 1 2>/dev/null; ` +
-      `setprop persist.sys.usb.config adb; ` +
-      `setprop sys.usb.config adb; ` +
-      `setprop ctl.start adbd; ` +
-      `true"`,
-      5000
-    );
+    // 2. Injeta e autoriza a chave do host e assegura adbd ativo na porta 5555
+    await this.injectAndAuthorizeAdbKey(info.containerId);
 
-    const hostAdbKey = path.join(os.homedir(), '.android', 'adbkey.pub');
-    if (fs.existsSync(hostAdbKey)) {
-      try {
-        await this.execAsync(`docker exec ${info.containerId} mkdir -p /data/misc/adb`, 3000);
-        await this.execAsync(`docker cp "${hostAdbKey}" ${info.containerId}:/data/misc/adb/adb_keys`, 3000);
-        await this.execAsync(
-          `docker exec ${info.containerId} sh -c "chmod 644 /data/misc/adb/adb_keys 2>/dev/null; chown system:shell /data/misc/adb/adb_keys 2>/dev/null; true"`,
-          3000
-        );
-      } catch {}
+    // Aguarda o serviço adbd atingir estado 'running'
+    for (let i = 0; i < 15; i++) {
+      const adbSvcCheck = await this.execAsync(`docker exec ${info.containerId} getprop init.svc.adbd`, 1500);
+      if (adbSvcCheck.stdout.trim() === 'running') break;
+      await this.execAsync(`docker exec ${info.containerId} setprop ctl.start adbd`, 1000);
+      await new Promise(r => setTimeout(r, 300));
     }
+
+    // Desconecta qualquer socket ADB anterior pendente nessa porta
+    await this.execAsync(`adb disconnect 127.0.0.1:${adbPort}`, 1500);
+    await new Promise(r => setTimeout(r, 200));
 
     // 3. Conecta ADB via IPv4 127.0.0.1 e aguarda estado estritamente 'device'
     let adbReady = false;
@@ -406,18 +722,18 @@ export class RedroidManager {
       }
       if (state === 'offline' || state === 'unauthorized') {
         await this.execAsync(`adb disconnect 127.0.0.1:${adbPort}`, 1000);
-        await this.execAsync(
-          `docker exec ${info.containerId} sh -c "settings put global adb_enabled 1 2>/dev/null; setprop ctl.restart adbd; true"`,
-          2000
-        );
+        await this.injectAndAuthorizeAdbKey(info.containerId);
+        await new Promise(r => setTimeout(r, 600));
+      } else {
+        await this.execAsync(`docker exec ${info.containerId} setprop ctl.start adbd 2>/dev/null || true`, 1000);
+        await new Promise(r => setTimeout(r, 400));
       }
-      await new Promise(r => setTimeout(r, 500));
     }
 
     if (!adbReady) {
       console.warn(`[RedroidManager] Tentativa final de redefinição de ADB para ${profile.name}...`);
       await this.execAsync(`adb disconnect 127.0.0.1:${adbPort}`, 1000);
-      await this.execAsync(`docker exec ${info.containerId} setprop ctl.restart adbd`, 2000);
+      await this.injectAndAuthorizeAdbKey(info.containerId);
       await new Promise(r => setTimeout(r, 1000));
       await this.execAsync(`adb connect 127.0.0.1:${adbPort}`, 3000);
     }
@@ -447,16 +763,27 @@ export class RedroidManager {
     }
 
     // 8. Garante confirmação final de conectividade ADB antes de abrir scrcpy
-    for (let i = 0; i < 5; i++) {
+    let readyForDisplay = false;
+    for (let i = 0; i < 10; i++) {
       const finalState = await this.execAsync(`adb -s 127.0.0.1:${adbPort} get-state`, 2000);
-      if (finalState.stdout.trim() === 'device') break;
-      await this.execAsync(`adb disconnect 127.0.0.1:${adbPort}`, 1000);
+      if (finalState.stdout.trim() === 'device') {
+        readyForDisplay = true;
+        break;
+      }
+      if (finalState.stdout.includes('unauthorized') || finalState.stdout.includes('offline')) {
+        await this.execAsync(`adb disconnect 127.0.0.1:${adbPort}`, 1000);
+        await this.execAsync(`docker exec ${info.containerId} setprop ctl.restart adbd`, 2000);
+      }
       await this.execAsync(`adb connect 127.0.0.1:${adbPort}`, 3000);
-      await new Promise(r => setTimeout(r, 500));
+      await new Promise(r => setTimeout(r, 600));
     }
 
     this.emitter.emit('status_changed', { profileId: profile.id, status: 'running' });
-    await this.spawnScrcpy(profile, adbPort, info);
+    if (readyForDisplay) {
+      await this.spawnScrcpy(profile, adbPort, info);
+    } else {
+      console.warn(`[RedroidManager] ADB ainda não está em estado 'device' para ${profile.name}. O display scrcpy pode ser aberto via botão 'Tela'.`);
+    }
   }
 
   private static resolveTimezone(profile: Profile): string {
@@ -634,16 +961,64 @@ export class RedroidManager {
   }
 
   static async openScreen(profile: Profile): Promise<{ success: boolean; error?: string }> {
-    let adbPort = profile.adbPort;
-    const running = this.runningProfiles.get(profile.id);
-    if (running?.adbPort) {
-      adbPort = running.adbPort;
-    }
-    if (!adbPort) {
-      adbPort = 55550;
+    const containerName = `geenjutsu-android-${profile.id}`;
+
+    // 1. Verifica se o container está rodando no Docker
+    const inspectCheck = await this.execAsync(`docker inspect --format '{{.State.Running}}' ${containerName}`, 3000);
+    const isRunning = inspectCheck.stdout.trim() === 'true';
+
+    // Se não estiver rodando (ou não existir), dispara launchProfile que inicia o container e abre o display
+    if (!isRunning) {
+      console.log(`[RedroidManager] Container ${containerName} não está ativo ao abrir tela. Inicializando perfil ${profile.name}...`);
+      const launchRes = await this.launchProfile(profile);
+      return { success: launchRes.success, error: launchRes.error };
     }
 
-    await this.execAsync(`adb connect 127.0.0.1:${adbPort}`);
+    let running = this.runningProfiles.get(profile.id);
+    let adbPort = running?.adbPort;
+    if (!adbPort) {
+      const mappedPort = await this.getContainerMappedAdbPort(containerName);
+      adbPort = mappedPort || profile.adbPort || 55550;
+    }
+
+    // Se scrcpy já estiver ativo para este perfil, não duplica a janela
+    if (running?.scrcpyProcess && !running.scrcpyProcess.killed) {
+      console.log(`[RedroidManager] scrcpy já está ativo para "${profile.name}".`);
+      return { success: true };
+    }
+
+    // Garante adbkey.pub e configurações ativas no container
+    await this.injectAndAuthorizeAdbKey(containerName);
+
+    // Desconecta qualquer socket ADB anterior pendente nessa porta
+    await this.execAsync(`adb disconnect 127.0.0.1:${adbPort}`, 1500);
+
+    // Conecta ADB e aguarda confirmação explícita de estado 'device'
+    let readyForDisplay = false;
+    for (let i = 0; i < 15; i++) {
+      await this.execAsync(`adb connect 127.0.0.1:${adbPort}`, 3000);
+      const finalState = await this.execAsync(`adb -s 127.0.0.1:${adbPort} get-state`, 2000);
+      if (finalState.stdout.trim() === 'device') {
+        readyForDisplay = true;
+        break;
+      }
+      if (finalState.stdout.includes('unauthorized') || finalState.stdout.includes('offline')) {
+        await this.execAsync(`adb disconnect 127.0.0.1:${adbPort}`, 1000);
+        await this.injectAndAuthorizeAdbKey(containerName);
+        await new Promise(r => setTimeout(r, 600));
+      } else {
+        await this.execAsync(`docker exec ${containerName} setprop ctl.start adbd 2>/dev/null || true`, 1000);
+        await new Promise(r => setTimeout(r, 400));
+      }
+    }
+
+    if (!readyForDisplay) {
+      return {
+        success: false,
+        error: `O Android (${profile.name}) ainda está inicializando na porta ${adbPort}. Aguarde alguns instantes e tente novamente.`,
+      };
+    }
+
     return await this.spawnScrcpy(profile, adbPort, running);
   }
 
@@ -895,6 +1270,14 @@ export class RedroidManager {
         } catch {}
       }
 
+      const mappedPort = await this.getContainerMappedAdbPort(containerName);
+      const portToDisconnect = running?.adbPort || mappedPort;
+      if (portToDisconnect) {
+        try {
+          await this.execAsync(`adb disconnect 127.0.0.1:${portToDisconnect}`, 2000);
+        } catch {}
+      }
+
       this.runningProfiles.delete(profileId);
       this.emitter.emit('status_changed', { profileId, status: 'idle' });
 
@@ -903,6 +1286,47 @@ export class RedroidManager {
     } catch (err: any) {
       this.emitter.emit('status_changed', { profileId, status: 'idle' });
       return { success: false, error: err?.message };
+    }
+  }
+
+  /**
+   * Exclui em definitivo o container e o volume Docker /data
+   * SOMENTE deve ser chamado quando o usuário explicitamente confirmar a exclusão na lixeira.
+   */
+  static async deleteProfile(profileId: string): Promise<boolean> {
+    try {
+      console.log(`[RedroidManager] Excluindo perfil ${profileId} definitivamente (container e volume)...`);
+      const containerName = `geenjutsu-android-${profileId}`;
+      const volumeName = `geenjutsu-android-data-${profileId}`;
+
+      const running = this.runningProfiles.get(profileId);
+      if (running?.scrcpyProcess) {
+        try { running.scrcpyProcess.kill(); } catch {}
+      }
+      if (running?.proxyForwarder) {
+        try { running.proxyForwarder.close(); } catch {}
+      }
+
+      const mappedPort = await this.getContainerMappedAdbPort(containerName);
+      const portToDisconnect = running?.adbPort || mappedPort;
+      if (portToDisconnect) {
+        try { await this.execAsync(`adb disconnect 127.0.0.1:${portToDisconnect}`, 2000); } catch {}
+      }
+
+      this.runningProfiles.delete(profileId);
+      this.emitter.emit('status_changed', { profileId, status: 'idle' });
+
+      // Remove o container do Docker
+      await this.execAsync(`docker rm -f ${containerName}`, 15000);
+
+      // Remove o volume de dados definitivo (/data)
+      const volRes = await this.execAsync(`docker volume rm -f ${volumeName}`, 15000);
+      console.log(`[RedroidManager] Volume de dados ${volumeName} removido: code=${volRes.code}`);
+
+      return true;
+    } catch (err) {
+      console.error(`[RedroidManager] Erro ao excluir perfil ${profileId}:`, err);
+      return false;
     }
   }
 

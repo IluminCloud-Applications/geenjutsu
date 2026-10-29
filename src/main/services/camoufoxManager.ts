@@ -561,6 +561,25 @@ export class CamoufoxManager {
   }
 
   /**
+   * Deleta os arquivos e diretório do perfil Camoufox
+   * Chamado apenas quando o usuário exclui definitivamente na lixeira.
+   */
+  static async deleteProfile(profileId: string): Promise<boolean> {
+    try {
+      await this.closeBrowser(profileId);
+      const profileDir = path.join(app.getPath('userData'), 'camoufox_profiles', profileId);
+      if (fs.existsSync(profileDir)) {
+        fs.rmSync(profileDir, { recursive: true, force: true });
+        console.log(`[CamoufoxManager] Diretório do perfil ${profileId} excluído com sucesso.`);
+      }
+      return true;
+    } catch (err) {
+      console.warn(`[CamoufoxManager] Falha ao excluir diretório do perfil ${profileId}:`, err);
+      return false;
+    }
+  }
+
+  /**
    * Closes all active browser processes
    */
   static async closeAllBrowsers(): Promise<void> {

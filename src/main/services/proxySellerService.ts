@@ -6,7 +6,84 @@ import {
 } from '../../types/integration';
 
 export class ProxySellerService {
-  private static BASE_URL = 'https://proxy-seller.com/personal/api/v2';
+  // A API v1 do Proxy-Seller é a versão estável e liberada pelo Cloudflare WAF
+  private static BASE_URL = 'https://proxy-seller.com/personal/api/v1';
+
+  // Cache de países conhecidos para agilizar cálculo de ordens sem requisição extra
+  private static COUNTRY_MAP: Record<string, number> = {
+    USA: 3758,
+    US: 3758,
+    BRA: 5236,
+    BR: 5236,
+    CAN: 6272,
+    CA: 6272,
+    GBR: 7738,
+    GB: 7738,
+    UK: 7738,
+    DEU: 9767,
+    DE: 9767,
+    FRA: 6269,
+    FR: 6269,
+    ESP: 8702,
+    ES: 8702,
+    PRT: 8702, // Fallback se Portugal não listado ou id similar
+    ITA: 15701,
+    IT: 15701,
+    NLD: 4480,
+    NL: 4480,
+    POL: 4479,
+    PL: 4479,
+    ROU: 6271,
+    RO: 6271,
+    SGP: 10257,
+    SG: 10257,
+    JPN: 7953,
+    JP: 7953,
+    IND: 15266,
+    IN: 15266,
+    KOR: 8659,
+    KR: 8659,
+    TUR: 7952,
+    TR: 7952,
+    UKR: 7894,
+    UA: 7894,
+    AUT: 6963,
+    AT: 6963,
+    CZE: 33779,
+    CZ: 33779,
+    HKG: 11674,
+    HK: 11674,
+    ISR: 7954,
+    IL: 7954,
+    LVA: 5389,
+    LV: 5389,
+    THA: 12245,
+    TH: 12245,
+    TWN: 8658,
+    TW: 8658,
+  };
+
+  // Mapeamento de planos residenciais conhecidos da Proxy Seller
+  private static TARIF_MAP: Record<string, number> = {
+    '1': 9866,
+    '1-gb': 9866,
+    'pay-as-go': 9866,
+    '3': 11403,
+    '3-gb': 11403,
+    '10': 11404,
+    '10-gb': 11404,
+    '25': 9982,
+    '25-gb': 9982,
+    '50': 6938,
+    '50-gb': 6938,
+    '100': 6937,
+    '100-gb': 6937,
+    '200': 11407,
+    '300': 6936,
+    '500': 11405,
+    '750': 11406,
+    '1000': 6935,
+  };
 
   private static formatErrorMessage(errorObj: any): string {
     if (!errorObj) return 'Erro desconhecido na API do Proxy Seller';
@@ -25,6 +102,103 @@ export class ProxySellerService {
     return msg || 'Falha na comunicação com a API do Proxy Seller';
   }
 
+  /**
+   * Executa requisição HTTP segura tratando erros de Cloudflare / HTML
+   */
+  private static async requestJson(url: string, options: RequestInit = {}): Promise<any> {
+    const headers = {
+      'Accept': 'application/json',
+      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+      ...options.headers,
+    };
+
+    const res = await fetch(url, {
+      ...options,
+      headers,
+    });
+
+    const text = await res.text();
+    let json: any;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      if (!res.ok) {
+        if (res.status === 403) {
+          throw new Error('Acesso bloqueado pelo Proxy Seller (Cloudflare 403). Adicione seu IP na whitelist do Proxy Seller.');
+        }
+        throw new Error(`Servidor Proxy Seller retornou status HTTP ${res.status}`);
+      }
+      throw new Error('Resposta inesperada da API do Proxy Seller (não é JSON).');
+    }
+
+    return json;
+  }
+
+  /**
+   * Converte paymentMethod textual para o ID aceito pela API da Proxy-Seller:
+   * 1 = Saldo Interno (Balance)
+   * 43 = Cartão Assinado Salvo (Subscribed Card)
+   */
+  private static resolvePaymentId(paymentId?: string | number): number {
+    if (paymentId === 'paddle_subscription' || paymentId === 43 || paymentId === '43') {
+      return 43;
+    }
+    if (typeof paymentId === 'number' && !isNaN(paymentId) && paymentId > 0) {
+      return paymentId;
+    }
+    return 1;
+  }
+
+  /**
+   * Converte o código de país (alpha3 ou alpha2) para o countryId numérico exigido pela API
+   */
+  private static async resolveCountryId(apiKey: string, countryIdOrCode: string | number): Promise<number> {
+    if (typeof countryIdOrCode === 'number' && !isNaN(countryIdOrCode)) {
+      return countryIdOrCode;
+    }
+
+    const codeUpper = String(countryIdOrCode || '').toUpperCase().trim();
+    if (this.COUNTRY_MAP[codeUpper]) {
+      return this.COUNTRY_MAP[codeUpper];
+    }
+
+    // Se for um número em formato string
+    const parsedNum = parseInt(codeUpper, 10);
+    if (!isNaN(parsedNum) && parsedNum > 0) {
+      return parsedNum;
+    }
+
+    // Busca da lista de referência se não estiver no mapa estático
+    try {
+      const ref = await this.getReferenceList(apiKey, 'isp');
+      const found = ref.countries?.find(
+        c => String(c.code).toUpperCase() === codeUpper || String(c.name).toUpperCase() === codeUpper
+      );
+      if (found && typeof found.id === 'number') {
+        this.COUNTRY_MAP[codeUpper] = found.id;
+        return found.id;
+      }
+    } catch {}
+
+    // Fallback padrão: USA (3758)
+    return 3758;
+  }
+
+  /**
+   * Converte identificador de tarif residencial em tarifId numérico
+   */
+  private static resolveTarifId(tarifId?: string | number): number {
+    if (typeof tarifId === 'number' && !isNaN(tarifId)) {
+      return tarifId;
+    }
+    const key = String(tarifId || '1').toLowerCase().trim();
+    if (this.TARIF_MAP[key]) {
+      return this.TARIF_MAP[key];
+    }
+    const num = parseInt(key, 10);
+    return !isNaN(num) && num > 0 ? num : 9866; // 9866 = 1 GB
+  }
+
   static async testConnection(apiKey: string): Promise<{ success: boolean; balance?: number; error?: string }> {
     try {
       const trimmedKey = apiKey.trim();
@@ -32,13 +206,10 @@ export class ProxySellerService {
         return { success: false, error: 'Chave de API não informada' };
       }
 
-      const res = await fetch(`${this.BASE_URL}/${trimmedKey}/balance/get`, {
+      const json = await this.requestJson(`${this.BASE_URL}/${trimmedKey}/balance/get`, {
         method: 'GET',
-        headers: { 'Accept': 'application/json' },
         signal: AbortSignal.timeout(12000),
       });
-
-      const json = await res.json() as any;
 
       if (json.status === 'success' && json.data) {
         const balance = typeof json.data.summ === 'number' ? json.data.summ : Number(json.data.summ || 0);
@@ -49,20 +220,23 @@ export class ProxySellerService {
       return { success: false, error: this.formatErrorMessage(firstErr) };
     } catch (err: any) {
       console.error('[ProxySellerService] testConnection error:', err);
-      return { success: false, error: err.name === 'TimeoutError' ? 'Tempo de conexão esgotado (Timeout)' : (err.message || 'Falha ao conectar com Proxy Seller') };
+      return {
+        success: false,
+        error: err.name === 'TimeoutError'
+          ? 'Tempo de conexão esgotado (Timeout)'
+          : (err.message || 'Falha ao conectar com Proxy Seller'),
+      };
     }
   }
 
   static async getBalance(apiKey: string): Promise<{ success: boolean; data?: ProxySellerBalance; error?: string }> {
     try {
       const trimmedKey = apiKey.trim();
-      const res = await fetch(`${this.BASE_URL}/${trimmedKey}/balance/get`, {
+      const json = await this.requestJson(`${this.BASE_URL}/${trimmedKey}/balance/get`, {
         method: 'GET',
-        headers: { 'Accept': 'application/json' },
         signal: AbortSignal.timeout(10000),
       });
 
-      const json = await res.json() as any;
       if (json.status === 'success' && json.data) {
         return {
           success: true,
@@ -87,46 +261,58 @@ export class ProxySellerService {
   }> {
     try {
       const trimmedKey = apiKey.trim();
-      // 1. Tentar buscar informações do pacote
+
+      // 1. Buscar pacote residencial ativo via endpoint oficial 'resident/package'
       let pkg: ProxySellerPackage | undefined = undefined;
       try {
-        const pkgRes = await fetch(`${this.BASE_URL}/${trimmedKey}/residential-proxy/get-package-information`, {
+        const pkgJson = await this.requestJson(`${this.BASE_URL}/${trimmedKey}/resident/package`, {
           method: 'GET',
-          headers: { 'Accept': 'application/json' },
           signal: AbortSignal.timeout(10000),
         });
-        const pkgJson = await pkgRes.json() as any;
+
         if (pkgJson.status === 'success' && pkgJson.data) {
+          const toGb = (val: any) => {
+            const n = Number(val || 0);
+            return n > 100000 ? Number((n / (1024 ** 3)).toFixed(2)) : n;
+          };
+
           pkg = {
-            remainingTrafficGb: Number(pkgJson.data.remaining_traffic_gb ?? pkgJson.data.traffic_left ?? 0),
-            totalTrafficGb: Number(pkgJson.data.total_traffic_gb ?? pkgJson.data.traffic_limit ?? 0),
-            expirationDate: pkgJson.data.expiration_date || pkgJson.data.expired_at,
-            activeProxies: pkgJson.data.active_proxies || 0,
+            remainingTrafficGb: toGb(pkgJson.data.traffic_left ?? pkgJson.data.remaining_traffic_gb),
+            totalTrafficGb: toGb(pkgJson.data.traffic_limit ?? pkgJson.data.total_traffic_gb),
+            expirationDate: pkgJson.data.expired_at || pkgJson.data.expiration_date,
+            activeProxies: pkgJson.data.is_active ? 1 : 0,
           };
         }
-      } catch (e) {
-        console.warn('[ProxySellerService] Falha ao obter get-package-information, tentando endpoint alternativo:', e);
+      } catch (e: any) {
+        console.warn('[ProxySellerService] Falha ao obter dados de resident/package:', e.message || e);
       }
 
-      // 2. Buscar listas ativas de endpoints residenciais
+      // 2. Buscar listas ativas de endpoints residenciais via 'resident/lists'
       let lists: ProxySellerResidentItem[] = [];
-      const listRes = await fetch(`${this.BASE_URL}/${trimmedKey}/resident/lists`, {
-        method: 'GET',
-        headers: { 'Accept': 'application/json' },
-        signal: AbortSignal.timeout(10000),
-      });
-      const listJson = await listRes.json() as any;
-      if (listJson.status === 'success' && listJson.data?.items) {
-        lists = listJson.data.items.map((item: any) => ({
-          id: item.id,
-          title: item.title,
-          login: item.login,
-          password: item.password,
-          whitelist: item.whitelist,
-          rotation: item.rotation,
-          geo: item.geo,
-          export: item.export,
-        }));
+      try {
+        const listJson = await this.requestJson(`${this.BASE_URL}/${trimmedKey}/resident/lists`, {
+          method: 'GET',
+          signal: AbortSignal.timeout(10000),
+        });
+
+        const rawItems = Array.isArray(listJson.data)
+          ? listJson.data
+          : (Array.isArray(listJson.data?.items) ? listJson.data.items : []);
+
+        if (listJson.status === 'success' && rawItems.length > 0) {
+          lists = rawItems.map((item: any) => ({
+            id: item.id,
+            title: item.title,
+            login: item.login,
+            password: item.password,
+            whitelist: item.whitelist,
+            rotation: item.rotation,
+            geo: item.geo,
+            export: item.export,
+          }));
+        }
+      } catch (e: any) {
+        console.warn('[ProxySellerService] Falha ao obter resident/lists:', e.message || e);
       }
 
       return {
@@ -147,11 +333,10 @@ export class ProxySellerService {
   ): Promise<{ success: boolean; data?: any; error?: string }> {
     try {
       const trimmedKey = apiKey.trim();
-      const res = await fetch(`${this.BASE_URL}/${trimmedKey}/resident/list/rotation`, {
+      const json = await this.requestJson(`${this.BASE_URL}/${trimmedKey}/resident/list/rotation`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Accept': 'application/json',
         },
         body: JSON.stringify({
           id: listId,
@@ -160,7 +345,6 @@ export class ProxySellerService {
         signal: AbortSignal.timeout(10000),
       });
 
-      const json = await res.json() as any;
       if (json.status === 'success') {
         return { success: true, data: json.data };
       }
@@ -181,7 +365,6 @@ export class ProxySellerService {
       const seenIps = new Set<string>();
 
       const parseProxyItem = (it: any): ProxySellerIspItem => {
-        // Na API do Proxy Seller o campo é 'port_socks' (ex: 50101) e 'port_http' (ex: 50100)
         const socksPort = Number(it.port_socks || it.port_socks5 || it.portSocks || it.portSocks5 || 50101);
         const httpPort = Number(it.port_http || it.portHttp || 50100);
         const countryCode = (it.country_alpha3 || it.country_code || it.country || 'USA').toUpperCase();
@@ -201,12 +384,10 @@ export class ProxySellerService {
 
       // 1. Busca proxies ISP
       try {
-        const resIsp = await fetch(`${this.BASE_URL}/${trimmedKey}/proxy/list/isp`, {
+        const jsonIsp = await this.requestJson(`${this.BASE_URL}/${trimmedKey}/proxy/list/isp`, {
           method: 'GET',
-          headers: { 'Accept': 'application/json' },
           signal: AbortSignal.timeout(10000),
         });
-        const jsonIsp = await resIsp.json() as any;
         if (jsonIsp.status === 'success' && Array.isArray(jsonIsp.data?.items)) {
           for (const it of jsonIsp.data.items) {
             if (it.ip && !seenIps.has(it.ip)) {
@@ -215,18 +396,16 @@ export class ProxySellerService {
             }
           }
         }
-      } catch (e) {
-        console.warn('[ProxySellerService] Erro ao buscar lista ISP:', e);
+      } catch (e: any) {
+        console.warn('[ProxySellerService] Erro ao buscar lista ISP:', e.message || e);
       }
 
-      // 2. Busca proxies IPv4 dedicados (para garantir que nenhum proxy ativo fique de fora)
+      // 2. Busca proxies IPv4 dedicados
       try {
-        const resIpv4 = await fetch(`${this.BASE_URL}/${trimmedKey}/proxy/list/ipv4`, {
+        const jsonIpv4 = await this.requestJson(`${this.BASE_URL}/${trimmedKey}/proxy/list/ipv4`, {
           method: 'GET',
-          headers: { 'Accept': 'application/json' },
           signal: AbortSignal.timeout(10000),
         });
-        const jsonIpv4 = await resIpv4.json() as any;
         if (jsonIpv4.status === 'success' && Array.isArray(jsonIpv4.data?.items)) {
           for (const it of jsonIpv4.data.items) {
             if (it.ip && !seenIps.has(it.ip)) {
@@ -235,8 +414,8 @@ export class ProxySellerService {
             }
           }
         }
-      } catch (e) {
-        console.warn('[ProxySellerService] Erro ao buscar lista IPv4:', e);
+      } catch (e: any) {
+        console.warn('[ProxySellerService] Erro ao buscar lista IPv4:', e.message || e);
       }
 
       return { success: true, items };
@@ -249,34 +428,25 @@ export class ProxySellerService {
   static async checkCardSubscription(apiKey: string): Promise<{
     success: boolean;
     hasCard: boolean;
+    cardName?: string;
     error?: string;
   }> {
     try {
       const trimmedKey = apiKey.trim();
-      const res = await fetch(`${this.BASE_URL}/${trimmedKey}/order/calc`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-        },
-        body: JSON.stringify({
-          sectionCode: 'isp',
-          countryId: 'USA',
-          periodId: '1m',
-          quantity: 1,
-          paymentId: 'paddle_subscription',
-          customTargetName: 'All sites',
-        }),
+
+      // Consulta os métodos de pagamento da conta
+      const json = await this.requestJson(`${this.BASE_URL}/${trimmedKey}/balance/payments/list`, {
+        method: 'GET',
         signal: AbortSignal.timeout(10000),
       });
 
-      const json = await res.json() as any;
-      if (json.status === 'success') {
-        return { success: true, hasCard: true };
-      }
-
-      const firstErr = json.errors?.[0]?.message || '';
-      if (firstErr.toLowerCase().includes('not subscribed')) {
+      if (json.status === 'success' && Array.isArray(json.data?.items)) {
+        const cardItem = json.data.items.find(
+          (it: any) => String(it.id) === '43' || String(it.name || '').toLowerCase().includes('subscribed')
+        );
+        if (cardItem) {
+          return { success: true, hasCard: true, cardName: cardItem.name };
+        }
         return { success: true, hasCard: false };
       }
 
@@ -295,30 +465,42 @@ export class ProxySellerService {
       quantity?: number;
       protocol?: string;
       tarifId?: string | number;
-      paymentId?: string;
+      paymentId?: string | number;
     }
   ): Promise<{ success: boolean; data?: any; error?: string }> {
     try {
       const trimmedKey = apiKey.trim();
-      const sectionCode = params.sectionCode || (params.tarifId ? 'resident' : 'isp');
-      const bodyPayload: any = {
-        paymentId: params.paymentId || 'balance', // 'balance' ou 'paddle_subscription'
-        customTargetName: 'All sites',
-        ...params,
-        sectionCode,
-      };
+      const isResident = !!params.tarifId || params.sectionCode === 'resident';
+      const paymentNum = this.resolvePaymentId(params.paymentId);
 
-      const res = await fetch(`${this.BASE_URL}/${trimmedKey}/order/make`, {
+      let bodyPayload: any;
+
+      if (isResident) {
+        bodyPayload = {
+          tarifId: this.resolveTarifId(params.tarifId),
+          paymentId: paymentNum,
+        };
+      } else {
+        const numericCountryId = await this.resolveCountryId(apiKey, params.countryId || 'USA');
+        bodyPayload = {
+          sectionCode: params.sectionCode || 'isp',
+          countryId: numericCountryId,
+          periodId: params.periodId || '1m',
+          quantity: params.quantity || 1,
+          paymentId: paymentNum,
+          customTargetName: 'All sites',
+        };
+      }
+
+      const json = await this.requestJson(`${this.BASE_URL}/${trimmedKey}/order/make`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Accept': 'application/json',
         },
         body: JSON.stringify(bodyPayload),
         signal: AbortSignal.timeout(15000),
       });
 
-      const json = await res.json() as any;
       if (json.status === 'success') {
         return { success: true, data: json.data };
       }
@@ -330,7 +512,7 @@ export class ProxySellerService {
 
   static async calculateOrder(
     apiKey: string,
-    params: { sectionCode?: string; countryId: string; periodId: string; quantity?: number; paymentId?: string }
+    params: { sectionCode?: string; countryId?: string | number; periodId?: string; quantity?: number; paymentId?: string | number; tarifId?: string | number }
   ): Promise<{
     success: boolean;
     data?: {
@@ -345,24 +527,37 @@ export class ProxySellerService {
   }> {
     try {
       const trimmedKey = apiKey.trim();
-      const res = await fetch(`${this.BASE_URL}/${trimmedKey}/order/calc`, {
+      const isResident = !!params.tarifId || params.sectionCode === 'resident';
+      const paymentNum = this.resolvePaymentId(params.paymentId);
+
+      let bodyPayload: any;
+
+      if (isResident) {
+        bodyPayload = {
+          tarifId: this.resolveTarifId(params.tarifId),
+          paymentId: paymentNum,
+        };
+      } else {
+        const numericCountryId = await this.resolveCountryId(apiKey, params.countryId || 'USA');
+        bodyPayload = {
+          sectionCode: params.sectionCode || 'isp',
+          countryId: numericCountryId,
+          periodId: params.periodId || '1m',
+          quantity: params.quantity || 1,
+          paymentId: paymentNum,
+          customTargetName: 'All sites',
+        };
+      }
+
+      const json = await this.requestJson(`${this.BASE_URL}/${trimmedKey}/order/calc`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Accept': 'application/json',
         },
-        body: JSON.stringify({
-          sectionCode: params.sectionCode || 'isp',
-          countryId: params.countryId,
-          periodId: params.periodId,
-          quantity: params.quantity || 1,
-          paymentId: params.paymentId || 'balance',
-          customTargetName: 'All sites',
-        }),
+        body: JSON.stringify(bodyPayload),
         signal: AbortSignal.timeout(10000),
       });
 
-      const json = await res.json() as any;
       if (json.status === 'success' && json.data) {
         return {
           success: true,
@@ -391,19 +586,18 @@ export class ProxySellerService {
   }> {
     try {
       const trimmedKey = apiKey.trim();
-      const res = await fetch(`${this.BASE_URL}/${trimmedKey}/reference/list/${type}`, {
+      const json = await this.requestJson(`${this.BASE_URL}/${trimmedKey}/reference/list/${type}`, {
         method: 'GET',
-        headers: { 'Accept': 'application/json' },
         signal: AbortSignal.timeout(10000),
       });
-      const json = await res.json() as any;
+
       if (json.status === 'success' && json.data) {
-        const item = Array.isArray(json.data.items) ? json.data.items[0] : json.data;
+        const item = json.data.items || json.data;
         const countries = Array.isArray(item?.country)
           ? item.country.map((c: any) => ({
               id: c.id,
               name: c.name,
-              code: c.alpha2 || c.alpha3 || c.name,
+              code: c.alpha3 || c.alpha2 || c.name,
             }))
           : [];
         const periods = Array.isArray(item?.period)

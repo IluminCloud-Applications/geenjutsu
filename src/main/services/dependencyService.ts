@@ -53,11 +53,13 @@ export class DependencyService {
 
   private static execAsync(command: string): Promise<{ stdout: string; stderr: string; code: number }> {
     return new Promise((resolve) => {
+      const isLinux = process.platform === 'linux';
+      const hasDockerSock = isLinux && fs.existsSync('/var/run/docker.sock');
       exec(command, {
         timeout: 45000,
         env: {
           ...process.env,
-          ...(process.platform === 'linux' ? { DOCKER_CONTEXT: 'default' } : {}),
+          ...(hasDockerSock ? { DOCKER_HOST: 'unix:///var/run/docker.sock', DOCKER_CONTEXT: 'default' } : {}),
         },
       }, (error, stdout, stderr) => {
         resolve({
@@ -167,6 +169,18 @@ export class DependencyService {
       item.status = 'ok';
       item.version = infoCheck.stdout;
       item.actionLabel = undefined;
+
+      // No Linux, valida e auto-repara se os módulos de rede (veth para bridge, netfilter para DNAT) estão ativos
+      if (process.platform === 'linux') {
+        const lsmod = await this.execAsync('lsmod');
+        const hasNetworkModules = lsmod.stdout.includes('veth') && (lsmod.stdout.includes('xt_tcpudp') || lsmod.stdout.includes('iptable_nat'));
+        if (!hasNetworkModules) {
+          await this.execAsync(
+            'modprobe veth xt_tcpudp iptable_nat xt_nat nf_nat br_netfilter 2>/dev/null || ' +
+            'sudo -n modprobe veth xt_tcpudp iptable_nat xt_nat nf_nat br_netfilter 2>/dev/null || true'
+          );
+        }
+      }
     } else {
       item.status = 'outdated';
       item.version = versionCheck.stdout;
@@ -405,7 +419,8 @@ export class DependencyService {
       if (os === 'linux') {
         // - fstab usa "defaults" (o typo "default" faz o mount falhar no boot e o Binder "some" a cada reinício)
         // - chmod apenas nos nós; nunca no diretório /dev/binderfs (666 remove o bit de execução e bloqueia o acesso)
-        command = 'pkexec bash -c "mkdir -p /dev/binderfs && (sed -i \'s#^binder /dev/binderfs binder default,nofail#binder /dev/binderfs binder defaults,nofail#\' /etc/fstab || true) && (grep -q \'binder /dev/binderfs\' /etc/fstab || echo \'binder /dev/binderfs binder defaults,nofail 0 0\' >> /etc/fstab) && (mountpoint -q /dev/binderfs || mount /dev/binderfs 2>/dev/null || mount -t binder binder /dev/binderfs 2>/dev/null || true) && (modprobe binder_linux devices=binder,hwbinder,vndbinder 2>/dev/null || true) && chmod 755 /dev/binderfs 2>/dev/null; ([ -e /dev/binderfs/binder ] && ln -sf /dev/binderfs/binder /dev/binder || true) && ([ -e /dev/binderfs/hwbinder ] && ln -sf /dev/binderfs/hwbinder /dev/hwbinder || true) && ([ -e /dev/binderfs/vndbinder ] && ln -sf /dev/binderfs/vndbinder /dev/vndbinder || true) && chmod 666 /dev/binderfs/binder /dev/binderfs/hwbinder /dev/binderfs/vndbinder /dev/binderfs/binder-control 2>/dev/null || true"';
+        // - Garante módulos netfilter/iptables e veth para o Docker funcionar perfeitamente
+        command = 'pkexec bash -c "mkdir -p /dev/binderfs && (sed -i \'s#^binder /dev/binderfs binder default,nofail#binder /dev/binderfs binder defaults,nofail#\' /etc/fstab || true) && (grep -q \'binder /dev/binderfs\' /etc/fstab || echo \'binder /dev/binderfs binder defaults,nofail 0 0\' >> /etc/fstab) && (mountpoint -q /dev/binderfs || mount /dev/binderfs 2>/dev/null || mount -t binder binder /dev/binderfs 2>/dev/null || true) && (modprobe binder_linux devices=binder,hwbinder,vndbinder 2>/dev/null || true) && (modprobe veth xt_tcpudp iptable_nat xt_nat nf_nat br_netfilter 2>/dev/null || true) && chmod 755 /dev/binderfs 2>/dev/null; ([ -e /dev/binderfs/binder ] && ln -sf /dev/binderfs/binder /dev/binder || true) && ([ -e /dev/binderfs/hwbinder ] && ln -sf /dev/binderfs/hwbinder /dev/hwbinder || true) && ([ -e /dev/binderfs/vndbinder ] && ln -sf /dev/binderfs/vndbinder /dev/vndbinder || true) && chmod 666 /dev/binderfs/binder /dev/binderfs/hwbinder /dev/binderfs/vndbinder /dev/binderfs/binder-control 2>/dev/null || true; mkdir -p /etc/modules-load.d && printf \'veth\\nxt_tcpudp\\niptable_nat\\nxt_nat\\nnf_nat\\nbr_netfilter\\nbinder_linux\\n\' > /etc/modules-load.d/docker-netfilter.conf"';
       } else if (os === 'win32') {
         this.emitter.emit('log', '=== Orientação Binder para WSL2 (Windows) ===');
         this.emitter.emit('log', 'O kernel oficial padrão da Microsoft no WSL2 não compila módulos Android Binder.');
@@ -426,7 +441,7 @@ export class DependencyService {
       }
     } else if (id === 'docker') {
       if (os === 'linux') {
-        command = 'pkexec bash -c "(which docker >/dev/null || (apt-get update && apt-get install -y docker.io)) && systemctl enable --now docker && (getent group docker || groupadd docker) && usermod -aG docker $USER && chmod 666 /var/run/docker.sock 2>/dev/null || true"';
+        command = 'pkexec bash -c "modprobe veth xt_tcpudp iptable_nat xt_nat nf_nat br_netfilter 2>/dev/null || true; mkdir -p /etc/modules-load.d && printf \'veth\\nxt_tcpudp\\niptable_nat\\nxt_nat\\nnf_nat\\nbr_netfilter\\n\' > /etc/modules-load.d/docker-netfilter.conf; (which docker >/dev/null || (apt-get update && apt-get install -y docker.io)) && systemctl enable --now docker && (getent group docker || groupadd docker) && usermod -aG docker $USER && chmod 666 /var/run/docker.sock 2>/dev/null || true"';
       } else if (os === 'win32') {
         command = 'powershell -Command "if (Test-Path \'C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe\') { Start-Process \'C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe\' } else { winget install Docker.DockerDesktop --accept-source-agreements --accept-package-agreements --disable-interactivity }"';
       }

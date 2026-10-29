@@ -47,6 +47,9 @@ interface ProfileContextType {
 
   activeTab: TabType;
   setActiveTab: (tab: TabType) => void;
+  isFolderSidebarOpen: boolean;
+  setIsFolderSidebarOpen: (open: boolean) => void;
+  toggleFolderSidebar: () => void;
   selectedFolderId: string;
   setSelectedFolderId: (folderId: string) => void;
   searchQuery: string;
@@ -116,9 +119,9 @@ interface ProfileContextType {
   getWarmupQueuePosition: (profileId: string) => number;
   stopProfileWarmup: (profileId: string) => Promise<boolean>;
   moveToTrash: (id: string) => void;
-
   restoreFromTrash: (id: string) => void;
   permanentDelete: (id: string) => void;
+  emptyTrash: () => Promise<void>;
   cloneProfile: (id: string) => void;
   togglePinProfile: (id: string) => void;
   isCreateModalOpen: boolean;
@@ -327,6 +330,24 @@ export const ProfileProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const isInitialMount = React.useRef(true);
 
   const [activeTab, setActiveTab] = useState<TabType>('profiles');
+  const [isFolderSidebarOpen, setIsFolderSidebarOpen] = useState<boolean>(() => {
+    const saved = localStorage.getItem('geenjutsu:folder-sidebar-open');
+    if (saved !== null) {
+      return saved === 'true';
+    }
+    return true;
+  });
+
+  const toggleFolderSidebar = useCallback(() => {
+    setIsFolderSidebarOpen(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('geenjutsu:folder-sidebar-open', String(next));
+      } catch (_) {}
+      return next;
+    });
+  }, []);
+
   const [selectedFolderId, setSelectedFolderId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [folderSearchQuery, setFolderSearchQuery] = useState<string>('');
@@ -1438,8 +1459,16 @@ export const ProfileProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [pendingLaunchProfileId]);
 
   const moveToTrash = (id: string) => {
+    const target = profiles.find(p => p.id === id);
+    if (target && (target.status === 'running' || target.status === 'launching')) {
+      if (window.geenjutsuApi?.stopProfile) {
+        window.geenjutsuApi.stopProfile(id).catch(err => {
+          console.warn('[Geenjutsu] Aviso ao interromper perfil movido para lixeira:', err);
+        });
+      }
+    }
     setProfiles(prev =>
-      prev.map(p => (p.id === id ? { ...p, isTrash: true, status: 'idle' } : p))
+      prev.map(p => (p.id === id ? { ...p, isTrash: true, status: 'idle', isEconomyMode: false } : p))
     );
   };
 
@@ -1447,8 +1476,29 @@ export const ProfileProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setProfiles(prev => prev.map(p => (p.id === id ? { ...p, isTrash: false } : p)));
   };
 
-  const permanentDelete = (id: string) => {
+  const permanentDelete = async (id: string) => {
+    try {
+      if (window.geenjutsuApi?.deleteProfile) {
+        await window.geenjutsuApi.deleteProfile(id);
+      }
+    } catch (err) {
+      console.error('[Geenjutsu] Erro ao excluir perfil definitivamente:', err);
+    }
     setProfiles(prev => prev.filter(p => p.id !== id));
+  };
+
+  const emptyTrash = async () => {
+    const trashed = profiles.filter(p => p.isTrash);
+    for (const p of trashed) {
+      try {
+        if (window.geenjutsuApi?.deleteProfile) {
+          await window.geenjutsuApi.deleteProfile(p.id);
+        }
+      } catch (err) {
+        console.error(`[Geenjutsu] Erro ao excluir perfil ${p.id} definitivamente:`, err);
+      }
+    }
+    setProfiles(prev => prev.filter(p => !p.isTrash));
   };
 
   const cloneProfile = (id: string) => {
@@ -1730,6 +1780,9 @@ export const ProfileProvider: React.FC<{ children: React.ReactNode }> = ({ child
       value={{
         activeTab,
         setActiveTab,
+        isFolderSidebarOpen,
+        setIsFolderSidebarOpen,
+        toggleFolderSidebar,
         selectedFolderId,
         setSelectedFolderId,
         searchQuery,
@@ -1804,6 +1857,7 @@ export const ProfileProvider: React.FC<{ children: React.ReactNode }> = ({ child
         moveToTrash,
         restoreFromTrash,
         permanentDelete,
+        emptyTrash,
         cloneProfile,
         togglePinProfile,
         isCreateModalOpen,

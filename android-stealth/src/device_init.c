@@ -822,12 +822,13 @@ static void handle_boot(void) {
         "/system/bin/settings put secure android_id %s;"
         "/system/bin/settings put global device_name 'Galaxy S22';"
         "/system/bin/settings put secure bluetooth_name 'Galaxy S22';"
-        "/system/bin/settings put global adb_enabled 0;"
+        "/system/bin/settings put global adb_enabled 1;"
         "/system/bin/settings put global development_settings_enabled 0;"
         "/system/bin/settings put global http_proxy :0;"
         "/system/bin/wm size 1080x1920;"
         "/system/bin/wm density 420;"
-        "/system/bin/setprop ctl.start adbd;",
+        "/system/bin/setprop service.adb.tcp.port 5555;"
+        "/system/bin/setprop ctl.restart adbd;",
         id.android_id);
     system(cmd);
     run_resetprop("sys.usb.config", "none");

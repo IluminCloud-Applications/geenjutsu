@@ -15,6 +15,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({ isLockScreen = false }) => {
   const {
     activeTab,
     setActiveTab,
+    isFolderSidebarOpen,
+    toggleFolderSidebar,
     searchQuery,
     setSearchQuery,
     folderSearchQuery,
@@ -72,6 +74,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({ isLockScreen = false }) => {
       if (e.key === 'Escape') {
         setIsFolderOpen(false);
         setIsPrivacyOpen(false);
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        toggleFolderSidebar();
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -174,31 +180,71 @@ export const TitleBar: React.FC<TitleBarProps> = ({ isLockScreen = false }) => {
       {activeTab === 'profiles' ? (
         <>
           {/* Secondary sidebar header */}
-          <div className="w-56 h-full flex items-center justify-between px-3.5 flex-shrink-0 border-r border-[var(--border)]/50 bg-[var(--sidebar-secondary)] titlebar-no-drag">
-            <BrandTextLogo heightClass="h-[15px]" />
+          {isFolderSidebarOpen && (
+            <div className="w-56 h-full flex items-center justify-between px-3 flex-shrink-0 border-r border-[var(--border)]/50 bg-[var(--sidebar-secondary)] titlebar-no-drag">
+              <BrandTextLogo heightClass="h-[15px]" />
 
-            <button
-              type="button"
-              onClick={() => setIsCreateModalOpen(true)}
-              className="inline-flex items-center gap-1 bg-red-600 hover:bg-red-700 active:scale-[0.97] text-white text-[11px] font-semibold px-2.5 py-1 rounded-lg transition-all duration-150 cursor-pointer"
-              style={{ boxShadow: '0 2px 6px rgba(220,38,38,0.28)' }}
-            >
-              <i className="ri-add-line text-xs leading-none" />
-              <span>{t.actions.create}</span>
-            </button>
-          </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setIsCreateModalOpen(true)}
+                  className="inline-flex items-center gap-1 bg-red-600 hover:bg-red-700 active:scale-[0.97] text-white text-[11px] font-semibold px-2 py-1 rounded-lg transition-all duration-150 cursor-pointer"
+                  style={{ boxShadow: '0 2px 6px rgba(220,38,38,0.28)' }}
+                  title={t.actions.create}
+                >
+                  <i className="ri-add-line text-xs leading-none" />
+                  <span>{t.actions.create}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={toggleFolderSidebar}
+                  className="w-6 h-6 flex items-center justify-center text-[var(--muted)] hover:text-[var(--foreground)] hover:bg-[var(--card)] rounded-md transition-colors cursor-pointer"
+                  title="Recolher pastas (Ctrl+B)"
+                >
+                  <i className="ri-layout-left-line text-xs" />
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Main content header */}
-          <div className="flex-1 h-full flex items-center px-4 gap-3 bg-[var(--card)] titlebar-no-drag">
+          <div className="flex-1 h-full flex items-center px-3 sm:px-4 gap-2 sm:gap-2.5 bg-[var(--card)] titlebar-no-drag min-w-0">
+            {/* Toggle de sidebar quando recolhida */}
+            {!isFolderSidebarOpen && (
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={toggleFolderSidebar}
+                  className="h-[28px] px-2 flex items-center gap-1.5 rounded-[6px] border border-[var(--border)] bg-[var(--sidebar-primary)] text-[var(--muted)] hover:text-[var(--foreground)] hover:border-[var(--border-hover)] text-xs transition-colors cursor-pointer"
+                  title="Expandir pastas (Ctrl+B)"
+                >
+                  <i className="ri-layout-left-line text-xs text-red-500" />
+                  <span className="text-[11px] font-medium hidden sm:inline">Pastas</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsCreateModalOpen(true)}
+                  className="inline-flex items-center gap-1 bg-red-600 hover:bg-red-700 active:scale-[0.97] text-white text-[11px] font-semibold px-2.5 py-1 rounded-lg transition-all duration-150 cursor-pointer"
+                  style={{ boxShadow: '0 2px 6px rgba(220,38,38,0.28)' }}
+                  title={t.actions.create}
+                >
+                  <i className="ri-add-line text-xs leading-none" />
+                  <span className="hidden sm:inline">{t.actions.create}</span>
+                </button>
+              </div>
+            )}
+
             {/* Search */}
-            <div className="relative flex items-center w-36 sm:w-64 flex-shrink min-w-[110px]">
+            <div className="relative flex items-center flex-1 max-w-[240px] min-w-[90px]">
               <i className="ri-search-line absolute left-2.5 text-[var(--muted)] text-xs pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
                 placeholder={t.actions.search}
-                className="w-full h-[28px] bg-[var(--sidebar-primary)] text-[var(--foreground)] text-[11.5px] font-medium rounded-[6px] pl-7 pr-6 border border-[var(--border)] transition-all duration-150 focus:outline-none focus:border-red-500/50 focus:ring-1 focus:ring-red-500/10 placeholder:text-[var(--muted)] hover:border-[var(--border-hover)]"
+                className="w-full h-[28px] bg-[var(--sidebar-primary)] text-[var(--foreground)] text-[11.5px] font-medium rounded-[6px] pl-7 pr-6 border border-[var(--border)] transition-all duration-150 focus:outline-none focus:border-red-500/50 focus:ring-1 focus:ring-red-500/10 placeholder:text-[var(--muted)] hover:border-[var(--border-hover)] truncate"
               />
               {searchQuery && (
                 <button
@@ -455,7 +501,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ isLockScreen = false }) => {
               className="h-[28px] flex items-center gap-1.5 px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--sidebar-primary)] text-[var(--foreground)] text-[11.5px] font-medium hover:border-[var(--border-hover)] transition-colors cursor-pointer flex-shrink-0"
             >
               <i className="ri-upload-2-line text-xs text-[var(--muted)]" />
-              <span>{t.actions.import}</span>
+              <span className="hidden sm:inline">{t.actions.import}</span>
             </button>
           </div>
         </>

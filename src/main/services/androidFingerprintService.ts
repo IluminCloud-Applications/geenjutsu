@@ -3,10 +3,30 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { exec } from 'node:child_process';
-import { promisify } from 'node:util';
 import { Profile } from '../../types';
 
-const execAsync = promisify(exec);
+const execAsync = (command: string, timeoutMs = 30000): Promise<{ stdout: string; stderr: string }> => {
+  return new Promise((resolve, reject) => {
+    const isLinux = process.platform === 'linux';
+    const hasDockerSock = isLinux && fs.existsSync('/var/run/docker.sock');
+    exec(command, {
+      timeout: timeoutMs,
+      env: {
+        ...process.env,
+        ...(hasDockerSock ? { DOCKER_HOST: 'unix:///var/run/docker.sock', DOCKER_CONTEXT: 'default' } : {}),
+      },
+    }, (error, stdout, stderr) => {
+      if (error) {
+        reject(error);
+      } else {
+        resolve({
+          stdout: stdout ? stdout.trim() : '',
+          stderr: stderr ? stderr.trim() : '',
+        });
+      }
+    });
+  });
+};
 
 export class AndroidFingerprintService {
   /**

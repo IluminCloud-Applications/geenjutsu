@@ -53,6 +53,7 @@ export const en = {
     trash: 'Move to Trash',
     restore: 'Restore',
     permanentDelete: 'Delete Permanently',
+    emptyTrash: 'Empty Trash',
     save: 'Save',
     cancel: 'Cancel',
     close: 'Close',
@@ -102,6 +103,9 @@ export const en = {
     deleteTitle: 'Delete permanently?',
     deleteDescription: (name: string) => `Profile "${name}" will be deleted permanently. This action cannot be undone.`,
     deleteConfirm: 'Delete',
+    emptyTrashTitle: 'Empty trash?',
+    emptyTrashDescription: 'All profiles in the trash will be permanently deleted (including data and containers). This action cannot be undone.',
+    emptyTrashConfirm: 'Empty Permanently',
   },
 
   // Profile Tags Dropdown

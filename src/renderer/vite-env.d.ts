@@ -16,6 +16,7 @@ interface Window {
     getAppVersion?: () => Promise<string>;
     launchProfile: (profile: any, options?: { economyMode?: boolean }) => Promise<{ success: boolean; error?: string; needsInstall?: boolean }>;
     stopProfile: (id: string) => Promise<{ success: boolean; error?: string }>;
+    deleteProfile?: (id: string) => Promise<{ success: boolean; error?: string }>;
     getRunningProfiles: () => Promise<string[]>;
     injectCookies: (profileId: string, cookies: any[]) => Promise<{ success: boolean; count: number; error?: string }>;
     getProfileHardware: (profileId: string, os?: string, fingerprint?: any) => Promise<any>;
