@@ -202,13 +202,37 @@ export class AndroidFingerprintService {
 
       const scriptId = crypto.createHash('md5').update(`geenjutsu-shield-${profile.id}`).digest('hex');
 
-      // 1. Garante diretório de bancos da Via Browser no container
-      await execAsync(`docker exec ${containerId} mkdir -p /data/data/mark.via.gp/databases 2>/dev/null || true`);
+      // 1. Encerra o Via Browser se estiver em execução antes de manipular os bancos
+      await execAsync(`docker exec ${containerId} am force-stop mark.via.gp 2>/dev/null || true`);
 
-      // 2. Copia o banco monkey existente se houver
+      // 2. Descobre dinamicamente o UID real do Via Browser no Android (evita falha de permissão e crash SQLite)
+      const uidDetectCmd =
+        'docker exec ' + containerId + ' sh -c "' +
+        "UID_VAL=$(pm list packages -U 2>/dev/null | grep 'package:mark.via.gp' | head -n1 | sed -n 's/.*uid:\\([0-9]*\\).*/\\1/p'); " +
+        'if [ -z \\"$UID_VAL\\" ]; then ' +
+        "  UID_VAL=$(stat -c '%u' /data/data/mark.via.gp 2>/dev/null || true); " +
+        'fi; ' +
+        'if [ -z \\"$UID_VAL\\" ]; then ' +
+        "  UID_VAL=$(dumpsys package mark.via.gp 2>/dev/null | grep 'userId=' | head -n1 | sed -n 's/.*userId=\\([0-9]*\\).*/\\1/p'); " +
+        'fi; ' +
+        'echo \\"${UID_VAL:-10046}\\";"';
+      const uidRes = await execAsync(uidDetectCmd);
+      const appUid = uidRes.stdout.trim() || '10046';
+      const appOwner = `${appUid}:${appUid}`;
+
+      // 3. Garante diretório de bancos do Via Browser no container com permissões corretas
+      await execAsync(
+        `docker exec ${containerId} sh -c "` +
+        `mkdir -p /data/data/mark.via.gp/databases 2>/dev/null; ` +
+        `chown ${appOwner} /data/data/mark.via.gp/databases 2>/dev/null; ` +
+        `chmod 771 /data/data/mark.via.gp/databases 2>/dev/null; ` +
+        `true"`
+      );
+
+      // 4. Copia o banco monkey existente se houver
       await execAsync(`docker cp ${containerId}:/data/data/mark.via.gp/databases/monkey "${tmpDb}" 2>/dev/null`).catch(() => null);
 
-      // 3. Worker Python dedicado gravado em arquivo para evitar problemas de escape de shell
+      // 5. Worker Python dedicado gravado em arquivo para evitar problemas de escape de shell
       const pyScript = [
         'import sqlite3, sys',
         'db_path = sys.argv[1]',
@@ -246,14 +270,6 @@ export class AndroidFingerprintService {
         '    created_at INTEGER DEFAULT 0',
         ')',
         '""")',
-        'cur.execute("""',
-        'CREATE TABLE IF NOT EXISTS variables (',
-        '    _id INTEGER PRIMARY KEY AUTOINCREMENT,',
-        '    script_id TEXT NOT NULL,',
-        '    name TEXT NOT NULL,',
-        '    value TEXT',
-        ')',
-        '""")',
         'matches_json = \'["*:\\\\/\\\\/*\\\\/*","https:\\\\/\\\\/*\\\\/*","http:\\\\/\\\\/*\\\\/*","https:\\\\/\\\\/www.browserscan.net\\\\/*","https:\\\\/\\\\/pixelscan.net\\\\/*","https:\\\\/\\\\/browserleaks.com\\\\/*","https:\\\\/\\\\/creepjs-api.web.app\\\\/*"]\'',
         'cur.execute("DELETE FROM scripts WHERE script_id = ?", (script_id,))',
         'cur.execute("""',
@@ -269,18 +285,19 @@ export class AndroidFingerprintService {
       fs.writeFileSync(tmpPy, pyScript, 'utf-8');
       await execAsync(`python3 "${tmpPy}" "${tmpDb}" "${scriptId}" "${tmpScript}"`);
 
-      // 4. Copia o banco atualizado de volta para o container
+      // 6. Copia o banco atualizado de volta para o container
       await execAsync(`docker cp "${tmpDb}" ${containerId}:/data/data/mark.via.gp/databases/monkey`);
 
-      // 5. Ajusta permissões estritas para o UID do aplicativo Via Browser (10044)
+      // 7. Ajusta propriedade e permissões estritas para o UID real do Via Browser (corrige SQLiteCantOpenDatabaseException)
       await execAsync(
         `docker exec ${containerId} sh -c "` +
-        `chown -R 10044:10044 /data/data/mark.via.gp/databases 2>/dev/null; ` +
-        `chmod 660 /data/data/mark.via.gp/databases/monkey* 2>/dev/null; ` +
+        `chown -R ${appOwner} /data/data/mark.via.gp/databases 2>/dev/null; ` +
+        `chmod 771 /data/data/mark.via.gp/databases 2>/dev/null; ` +
+        `chmod 660 /data/data/mark.via.gp/databases/* 2>/dev/null; ` +
         `true"`
       );
 
-      // 6. Se o Via Browser já estiver em execução, encerra para recarregar o novo banco
+      // 8. Garante processo finalizado para recarregar o novo banco na próxima inicialização limpa
       await execAsync(`docker exec ${containerId} am force-stop mark.via.gp 2>/dev/null || true`);
 
       console.log(`[AndroidFingerprintService] Geenjutsu Hardware Shield injetado com sucesso para "${profile.name}" (Seed: 0x${seed.toString(16)})`);

@@ -1681,7 +1681,7 @@ export const ProfileProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
         const matchName = p.name.toLowerCase().includes(q);
-        const matchNotes = p.notes.toLowerCase().includes(q);
+        const matchNotes = Boolean(p.notes && p.notes.toLowerCase().includes(q));
         const matchProxy =
           p.proxy?.ipDisplay?.toLowerCase().includes(q) ||
           p.proxy?.name?.toLowerCase().includes(q) ||

@@ -13,7 +13,7 @@ export interface AndroidDeviceIdentity {
 
 export const ANDROID_STEALTH_CONFIG = {
   // Imagem oficial no GitHub Container Registry (GHCR)
-  REMOTE_IMAGE: 'ghcr.io/ilumincloud-applications/geenjutsu-android:1.0',
+  REMOTE_IMAGE: 'ghcr.io/ilumincloud-applications/geenjutsu-android:1.3',
   REMOTE_IMAGE_LATEST: 'ghcr.io/ilumincloud-applications/geenjutsu-android:latest',
   // Imagem local construída
   LOCAL_IMAGE: 'geenjutsu/android12-camoufox:latest',
@@ -31,10 +31,10 @@ export const ANDROID_STEALTH_CONFIG = {
     width: 1080,
     height: 2340,
     dpi: 420,
-    fps: 60,
+    fps: 120,
     androidVersion: '12',
-    fingerprint: 'samsung/r0sxxx/r0s:12/SP1A.210812.016/S901BXXU1AVA7:user/release-keys',
-    securityPatch: '2023-08-01',
+    fingerprint: 'samsung/r0sxxx/r0s:12/SP1A.210812.016/S901BXXU2AVF1:user/release-keys',
+    securityPatch: '2022-06-01',
     abi: 'arm64-v8a,armeabi-v7a,armeabi',
     gpu: 'Samsung Xclipse 920',
   }

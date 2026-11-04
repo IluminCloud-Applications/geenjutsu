@@ -51,12 +51,12 @@ export class DependencyService {
     } catch {}
   }
 
-  private static execAsync(command: string): Promise<{ stdout: string; stderr: string; code: number }> {
+  private static execAsync(command: string, timeoutMs = 60000): Promise<{ stdout: string; stderr: string; code: number }> {
     return new Promise((resolve) => {
       const isLinux = process.platform === 'linux';
       const hasDockerSock = isLinux && fs.existsSync('/var/run/docker.sock');
       exec(command, {
-        timeout: 45000,
+        timeout: timeoutMs,
         env: {
           ...process.env,
           ...(hasDockerSock ? { DOCKER_HOST: 'unix:///var/run/docker.sock', DOCKER_CONTEXT: 'default' } : {}),
@@ -227,10 +227,13 @@ export class DependencyService {
         }
       }
     } else if (os === 'win32') {
-      const wsl = await this.execAsync('wsl --status');
+      const wsl = await this.execAsync('wsl --status', 20000);
       if (wsl.code === 0) {
-        // Valida se a distribuição do WSL possui os nós do Binder disponíveis
-        const wslBinder = await this.execAsync('wsl -e sh -c "ls /dev/binder* /dev/binderfs 2>/dev/null"');
+        // Valida se o kernel do WSL2 possui os nós do Binder disponíveis ou suporte em /proc/filesystems
+        const wslBinder = await this.execAsync(
+          'wsl -e sh -c "grep -w binder /proc/filesystems 2>/dev/null || ls -d /dev/binder* /dev/binderfs 2>/dev/null"',
+          25000
+        );
         const hasBinder = wslBinder.code === 0 && (wslBinder.stdout.includes('binder') || wslBinder.stdout.includes('binderfs'));
         if (hasBinder) {
           item.status = 'ok';
@@ -239,8 +242,8 @@ export class DependencyService {
         } else {
           item.status = 'outdated';
           item.version = 'Requer Kernel Binder';
-          item.error = 'WSL2 ativo. Para o Android funcionar, é necessário habilitar o módulo Binder no kernel do WSL2.';
-          item.actionLabel = 'Info Binder';
+          item.error = 'WSL2 ativo, mas o kernel padrão não possui o módulo Binder habilitado.';
+          item.actionLabel = 'Instalar Kernel Binder';
         }
       } else {
         item.status = 'missing';
@@ -346,6 +349,243 @@ export class DependencyService {
     return item;
   }
 
+  /**
+   * Lê arquivos de configuração no Windows com suporte automático a UTF-16 LE / UTF-8 com ou sem BOM
+   */
+  private static readConfigFileSafely(filePath: string): string {
+    if (!fs.existsSync(filePath)) return '';
+    try {
+      const buffer = fs.readFileSync(filePath);
+      if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+        return buffer.toString('utf16le');
+      }
+      if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+        return buffer.swap16().toString('utf16le');
+      }
+      let text = buffer.toString('utf-8');
+      if (text.charCodeAt(0) === 0xfeff) {
+        text = text.slice(1);
+      }
+      return text;
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * Faz o download de um arquivo remoto com acompanhamento de progresso em tempo real
+   */
+  private static async downloadKernelWithProgress(url: string, destPath: string): Promise<void> {
+    const res = await fetch(url, {
+      redirect: 'follow',
+      headers: {
+        'User-Agent': 'Geenjutsu-Android-Studio/1.0',
+      },
+    });
+
+    if (!res.ok || !res.body) {
+      throw new Error(`Falha na resposta HTTP (${res.status}): ${res.statusText}`);
+    }
+
+    const totalBytes = parseInt(res.headers.get('content-length') || '0', 10);
+    let downloadedBytes = 0;
+    let lastReport = Date.now();
+
+    const fileStream = fs.createWriteStream(destPath);
+    const reader = res.body.getReader();
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        fileStream.write(Buffer.from(value));
+        downloadedBytes += value.length;
+
+        const now = Date.now();
+        if (now - lastReport >= 500) {
+          const mb = (downloadedBytes / (1024 * 1024)).toFixed(1);
+          const totalMb = totalBytes > 0 ? (totalBytes / (1024 * 1024)).toFixed(1) : '?';
+          const percent = totalBytes > 0 ? Math.round((downloadedBytes / totalBytes) * 100) : 0;
+          this.emitter.emit('log', `Baixando Kernel WSL2: ${mb} MB / ${totalMb} MB (${percent}%)...`);
+          lastReport = now;
+        }
+      }
+    } finally {
+      await new Promise((resolve, reject) => {
+        fileStream.end((err: any) => (err ? reject(err) : resolve(null)));
+      });
+    }
+  }
+
+  /**
+   * Instalação 100% automatizada do Kernel WSL2 com suporte ao módulo Binder no Windows
+   */
+  private static async installWindowsBinderKernel(): Promise<{ success: boolean; log: string }> {
+    const userProfile = process.env.USERPROFILE || process.env.HOME || 'C:\\';
+    const kernelDir = path.join(userProfile, '.geenjutsu', 'kernel');
+    const kernelFileName = 'wsl2-kernel-redroid-natfix';
+    const kernelPath = path.join(kernelDir, kernelFileName);
+    const wslConfigPath = path.join(userProfile, '.wslconfig');
+
+    this.emitter.emit('log', '=== Instalação Automatizada do Kernel Binder para WSL2 (Windows) ===');
+
+    // 1. Valida se o WSL2 está instalado
+    const wslCheck = await this.execAsync('wsl --status', 20000);
+    if (wslCheck.code !== 0) {
+      const msg = 'WSL2 não está instalado ou inicializado. Clique em "Instalar WSL2" primeiro.';
+      this.emitter.emit('log', `[ERRO] ${msg}`);
+      return { success: false, log: msg };
+    }
+
+    // 2. Garante o diretório do kernel
+    if (!fs.existsSync(kernelDir)) {
+      fs.mkdirSync(kernelDir, { recursive: true });
+    }
+
+    // 3. Download do Kernel se não existir ou se for menor que 12MB (arquivo incompleto)
+    let needsDownload = true;
+    if (fs.existsSync(kernelPath)) {
+      try {
+        const stat = fs.statSync(kernelPath);
+        if (stat.size > 12 * 1024 * 1024) {
+          this.emitter.emit('log', `Kernel já encontrado localmente em: ${kernelPath} (${(stat.size / (1024 * 1024)).toFixed(1)} MB)`);
+          needsDownload = false;
+        } else {
+          this.emitter.emit('log', 'Arquivo do kernel local parece incompleto ou corrompido. Baixando versão atualizada...');
+        }
+      } catch {}
+    }
+
+    if (needsDownload) {
+      const sources = [
+        'https://github.com/akwin1234/damru-wsl2-kernel-redroid-natfix-source/releases/download/v6.6.114.1-damru-redroid-natfix-20260602/wsl2-kernel-redroid-natfix-20260602',
+        'https://github.com/mostakimnasim5/WSL2-Linux-Kernel-Rolling/releases/download/latest/bzImage',
+      ];
+
+      let downloaded = false;
+      const tempPath = `${kernelPath}.tmp`;
+
+      for (const url of sources) {
+        this.emitter.emit('log', `Iniciando download do Kernel WSL2 com suporte a Binder e Redroid...`);
+        this.emitter.emit('log', `Origem: ${url}`);
+        try {
+          await this.downloadKernelWithProgress(url, tempPath);
+          if (fs.existsSync(tempPath)) {
+            const tempStat = fs.statSync(tempPath);
+            if (tempStat.size > 12 * 1024 * 1024) {
+              if (fs.existsSync(kernelPath)) {
+                try { fs.unlinkSync(kernelPath); } catch {}
+              }
+              fs.renameSync(tempPath, kernelPath);
+              downloaded = true;
+              this.emitter.emit('log', `Download concluído com sucesso (${(tempStat.size / (1024 * 1024)).toFixed(1)} MB)!`);
+              break;
+            } else {
+              try { fs.unlinkSync(tempPath); } catch {}
+              throw new Error(`Arquivo baixado muito pequeno (${tempStat.size} bytes).`);
+            }
+          }
+        } catch (err: any) {
+          this.emitter.emit('log', `[AVISO] Falha ao baixar de ${url}: ${err?.message || err}. Tentando mirror...`);
+          if (fs.existsSync(tempPath)) {
+            try { fs.unlinkSync(tempPath); } catch {}
+          }
+        }
+      }
+
+      if (!downloaded) {
+        const errorMsg = 'Falha ao baixar o binário do kernel WSL2 após tentar todas as fontes.';
+        this.emitter.emit('log', `[ERRO] ${errorMsg}`);
+        return { success: false, log: errorMsg };
+      }
+    }
+
+    // 4. Configura o .wslconfig
+    this.emitter.emit('log', `Configurando arquivo de inicialização do WSL2 (${wslConfigPath})...`);
+    try {
+      const escapedKernelPath = kernelPath.replace(/\\/g, '\\\\');
+      let configContent = this.readConfigFileSafely(wslConfigPath);
+
+      if (/\[wsl2\]/i.test(configContent)) {
+        if (/^\s*kernel\s*=/im.test(configContent)) {
+          configContent = configContent.replace(/^\s*kernel\s*=.*$/im, `kernel=${escapedKernelPath}`);
+        } else {
+          configContent = configContent.replace(/\[wsl2\]/i, `[wsl2]\nkernel=${escapedKernelPath}`);
+        }
+        if (!/nestedVirtualization\s*=/i.test(configContent)) {
+          configContent = configContent.replace(/\[wsl2\]/i, `[wsl2]\nnestedVirtualization=true`);
+        }
+      } else {
+        configContent = (configContent ? configContent.trim() + '\n\n' : '') + `[wsl2]\nkernel=${escapedKernelPath}\nnestedVirtualization=true\n`;
+      }
+
+      fs.writeFileSync(wslConfigPath, configContent.trim() + '\n', 'utf-8');
+      this.emitter.emit('log', `Arquivo .wslconfig atualizado com sucesso (kernel=${escapedKernelPath}).`);
+    } catch (err: any) {
+      const errorMsg = `Erro ao salvar .wslconfig: ${err?.message || err}`;
+      this.emitter.emit('log', `[ERRO] ${errorMsg}`);
+      return { success: false, log: errorMsg };
+    }
+
+    // 5. Reinicia o WSL2 para recarregar o novo kernel
+    this.emitter.emit('log', 'Reiniciando o WSL2 para aplicar o novo kernel customizado...');
+    const shutdownRes = await this.execAsync('wsl --shutdown', 30000);
+    if (shutdownRes.code !== 0 && shutdownRes.stderr) {
+      this.emitter.emit('log', `[AVISO] wsl --shutdown retornou: ${shutdownRes.stderr}`);
+    }
+
+    await new Promise((r) => setTimeout(r, 2500));
+
+    // 6. Monta binderfs e configura nós e fstab dentro do WSL
+    this.emitter.emit('log', 'Inicializando WSL2 e configurando nós do Binder IPC...');
+    const setupWslCmd =
+      'wsl -u root -e sh -c "' +
+      'mkdir -p /dev/binderfs && ' +
+      '(grep -q \'binder /dev/binderfs\' /etc/fstab 2>/dev/null || echo \'binder /dev/binderfs binder defaults,nofail 0 0\' >> /etc/fstab) && ' +
+      'mount -t binder binder /dev/binderfs 2>/dev/null || true; ' +
+      'chmod 755 /dev/binderfs 2>/dev/null; ' +
+      '([ -e /dev/binderfs/binder ] && ln -sf /dev/binderfs/binder /dev/binder || true); ' +
+      '([ -e /dev/binderfs/hwbinder ] && ln -sf /dev/binderfs/hwbinder /dev/hwbinder || true); ' +
+      '([ -e /dev/binderfs/vndbinder ] && ln -sf /dev/binderfs/vndbinder /dev/vndbinder || true); ' +
+      'chmod 666 /dev/binderfs/binder /dev/binderfs/hwbinder /dev/binderfs/vndbinder /dev/binderfs/binder-control 2>/dev/null || true' +
+      '"';
+
+    await this.execAsync(setupWslCmd, 60000);
+
+    // 7. Validação final
+    const verifyRes = await this.execAsync(
+      'wsl -e sh -c "grep -w binder /proc/filesystems 2>/dev/null || ls -d /dev/binder* /dev/binderfs 2>/dev/null"',
+      30000
+    );
+    const hasBinder = verifyRes.code === 0 && (verifyRes.stdout.includes('binder') || verifyRes.stdout.includes('binderfs'));
+
+    if (hasBinder) {
+      const successMsg = 'Kernel customizado WSL2 carregado com sucesso! Módulo Binder ativo e funcional.';
+      this.emitter.emit('log', `[SUCESSO] ${successMsg}`);
+      return { success: true, log: successMsg };
+    } else {
+      const kernelVersionCheck = await this.execAsync('wsl -e uname -r', 15000);
+      const isCustomKernel =
+        kernelVersionCheck.stdout.toLowerCase().includes('damru') ||
+        kernelVersionCheck.stdout.toLowerCase().includes('rolling') ||
+        kernelVersionCheck.stdout.includes('6.6');
+
+      if (!isCustomKernel) {
+        const errorMsg =
+          'O WSL2 reiniciou mas ainda está usando o kernel padrão da Microsoft. ' +
+          'Se o seu computador for um PC com virtualização desativada, certifique-se de habilitar a virtualização (Intel VT-x / AMD-V) na BIOS/UEFI ' +
+          'e reinicie o computador.';
+        this.emitter.emit('log', `[ERRO] ${errorMsg}`);
+        return { success: false, log: errorMsg };
+      }
+
+      const warnMsg = 'Kernel WSL2 configurado. Se o Binder ainda não aparecer no painel, reinicie o Docker Desktop ou o computador.';
+      this.emitter.emit('log', `[AVISO] ${warnMsg}`);
+      return { success: true, log: warnMsg };
+    }
+  }
+
   static async runAction(id: DependencyId): Promise<{ success: boolean; log: string }> {
     let command = '';
     const os = process.platform;
@@ -422,10 +662,7 @@ export class DependencyService {
         // - Garante módulos netfilter/iptables e veth para o Docker funcionar perfeitamente
         command = 'pkexec bash -c "mkdir -p /dev/binderfs && (sed -i \'s#^binder /dev/binderfs binder default,nofail#binder /dev/binderfs binder defaults,nofail#\' /etc/fstab || true) && (grep -q \'binder /dev/binderfs\' /etc/fstab || echo \'binder /dev/binderfs binder defaults,nofail 0 0\' >> /etc/fstab) && (mountpoint -q /dev/binderfs || mount /dev/binderfs 2>/dev/null || mount -t binder binder /dev/binderfs 2>/dev/null || true) && (modprobe binder_linux devices=binder,hwbinder,vndbinder 2>/dev/null || true) && (modprobe veth xt_tcpudp iptable_nat xt_nat nf_nat br_netfilter 2>/dev/null || true) && chmod 755 /dev/binderfs 2>/dev/null; ([ -e /dev/binderfs/binder ] && ln -sf /dev/binderfs/binder /dev/binder || true) && ([ -e /dev/binderfs/hwbinder ] && ln -sf /dev/binderfs/hwbinder /dev/hwbinder || true) && ([ -e /dev/binderfs/vndbinder ] && ln -sf /dev/binderfs/vndbinder /dev/vndbinder || true) && chmod 666 /dev/binderfs/binder /dev/binderfs/hwbinder /dev/binderfs/vndbinder /dev/binderfs/binder-control 2>/dev/null || true; mkdir -p /etc/modules-load.d && printf \'veth\\nxt_tcpudp\\niptable_nat\\nxt_nat\\nnf_nat\\nbr_netfilter\\nbinder_linux\\n\' > /etc/modules-load.d/docker-netfilter.conf"';
       } else if (os === 'win32') {
-        this.emitter.emit('log', '=== Orientação Binder para WSL2 (Windows) ===');
-        this.emitter.emit('log', 'O kernel oficial padrão da Microsoft no WSL2 não compila módulos Android Binder.');
-        this.emitter.emit('log', 'Para ativar o Binder no Windows: utilize um kernel WSL2 com suporte a Binder (ex: projeto wsl-redroid no GitHub) inserindo "kernel=C:\\\\caminho\\\\bzImage" no arquivo .wslconfig.');
-        return { success: true, log: 'Instruções de kernel WSL2 Binder exibidas no terminal.' };
+        return await this.installWindowsBinderKernel();
       }
     } else if (id === 'scrcpy') {
       if (os === 'linux') {

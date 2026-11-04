@@ -273,9 +273,165 @@ static void write_text_file(const char *path, const char *content, mode_t mode) 
     }
 }
 
+/*
+ * Writes a realistic /proc/meminfo for a Samsung Galaxy S22 5G (SM-S901B, 8 GB RAM).
+ * Memory pressure values are refreshed periodically so the device does not
+ * look like a frozen emulator. MemTotal is the value Android exposes through
+ * ActivityManager.MemoryInfo.totalMem.
+ */
+static void write_meminfo_file(const char *path) {
+    FILE *fp = fopen(path, "w");
+    if (!fp) return;
+
+    const long mem_total = 7382000;              /* ~7.04 GiB usable of 8 GB */
+    const long mem_free = 410000 + (rand() % 190000);
+    const long mem_available = 2850000 + (rand() % 900000);
+    const long buffers = 34000 + (rand() % 26000);
+    const long cached = 2400000 + (rand() % 460000);
+    const long swap_total = 3145724;
+    const long swap_free = 2400000 + (rand() % 400000);
+    const long anon_pages = 2850000 + (rand() % 380000);
+    const long mapped = 620000 + (rand() % 120000);
+
+    fprintf(fp,
+        "MemTotal:       %8ld kB\n"
+        "MemFree:        %8ld kB\n"
+        "MemAvailable:   %8ld kB\n"
+        "Buffers:        %8ld kB\n"
+        "Cached:         %8ld kB\n"
+        "SwapCached:     %8d kB\n"
+        "Active:         %8ld kB\n"
+        "Inactive:       %8ld kB\n"
+        "Active(anon):   %8ld kB\n"
+        "Inactive(anon): %8ld kB\n"
+        "Active(file):   %8ld kB\n"
+        "Inactive(file): %8ld kB\n"
+        "Unevictable:    %8d kB\n"
+        "Mlocked:        %8d kB\n"
+        "SwapTotal:      %8ld kB\n"
+        "SwapFree:       %8ld kB\n"
+        "Dirty:          %8d kB\n"
+        "Writeback:      %8d kB\n"
+        "AnonPages:      %8ld kB\n"
+        "Mapped:         %8ld kB\n"
+        "Shmem:          %8d kB\n"
+        "KReclaimable:   %8d kB\n"
+        "Slab:           %8d kB\n"
+        "SReclaimable:   %8d kB\n"
+        "SUnreclaim:     %8d kB\n"
+        "KernelStack:    %8d kB\n"
+        "PageTables:     %8d kB\n"
+        "NFS_Unstable:   %8d kB\n"
+        "Bounce:         %8d kB\n"
+        "WritebackTmp:   %8d kB\n"
+        "CommitLimit:    %8ld kB\n"
+        "Committed_AS:   %8ld kB\n"
+        "VmallocTotal:   %8ld kB\n"
+        "VmallocUsed:    %8d kB\n"
+        "VmallocChunk:   %8d kB\n"
+        "Percpu:         %8d kB\n"
+        "CmaTotal:       %8d kB\n"
+        "CmaFree:        %8d kB\n",
+        mem_total, mem_free, mem_available, buffers, cached,
+        36000 + (rand() % 18000),
+        (long)(2650000 + (rand() % 250000)),
+        (long)(1950000 + (rand() % 220000)),
+        (long)(1780000 + (rand() % 180000)),
+        (long)(470000 + (rand() % 90000)),
+        (long)(870000 + (rand() % 110000)),
+        (long)(1410000 + (rand() % 140000)),
+        8000, 8000,
+        swap_total, swap_free,
+        900 + (rand() % 1800), 0,
+        anon_pages, mapped,
+        32000 + (rand() % 14000),
+        168000, 196000,
+        168000, 28000,
+        21000 + (rand() % 6000),
+        33000 + (rand() % 9000),
+        0, 0, 0,
+        (long)5788000, (long)8900000,
+        34359738367L, 46000 + (rand() % 12000), 0,
+        9216, 335544, 72000 + (rand() % 24000)
+    );
+    fclose(fp);
+    chmod(path, 0444);
+}
+
+/*
+ * Writes an 8-core /proc/stat matching the Exynos 2200 topology. Counters are
+ * derived from container uptime so they grow monotonically between refreshes.
+ */
+static long get_container_uptime_sec(void) {
+    struct stat st;
+    if (stat("/proc/1", &st) == 0 && st.st_mtime > 0) {
+        time_t now = time(NULL);
+        if (now >= st.st_mtime) {
+            return (long)(now - st.st_mtime) + 25; /* +25s for boot phase realism */
+        }
+    }
+    return 60;
+}
+
+static void write_uptime_file(const char *path) {
+    FILE *fp = fopen(path, "w");
+    if (!fp) return;
+
+    long uptime_sec = get_container_uptime_sec();
+    int centi = rand() % 100;
+    long idle_sec = (long)(uptime_sec * 8 * 0.68);
+    int idle_centi = rand() % 100;
+
+    fprintf(fp, "%ld.%02d %ld.%02d\n", uptime_sec, centi, idle_sec, idle_centi);
+    fclose(fp);
+    chmod(path, 0444);
+}
+
+static void write_proc_stat_file(const char *path) {
+    FILE *fp = fopen(path, "w");
+    if (!fp) return;
+
+    long uptime_sec = get_container_uptime_sec();
+    if (uptime_sec < 60) uptime_sec = 60;
+
+    unsigned long long now = (unsigned long long)uptime_sec * 100ULL;
+    unsigned long long agg_user = 0, agg_nice = 0, agg_sys = 0, agg_idle = 0;
+    unsigned long long agg_iowait = 0, agg_irq = 0, agg_softirq = 0, agg_steal = 0;
+
+    for (int i = 0; i < 8; i++) {
+        unsigned long long user = now * (22 + (i * 2)) / 100ULL;
+        unsigned long long nice = now / 4000ULL;
+        unsigned long long sys = now * (8 + (i % 3)) / 100ULL;
+        unsigned long long idle = now * (48 + ((i + 1) % 3) * 3) / 100ULL;
+        unsigned long long iowait = now * 2 / 100ULL;
+        unsigned long long irq = now / 800ULL;
+        unsigned long long softirq = now / 1200ULL;
+        unsigned long long steal = now / 5000ULL;
+
+        fprintf(fp, "cpu%d %llu %llu %llu %llu %llu %llu %llu %llu 0 0\n",
+                i, user, nice, sys, idle, iowait, irq, softirq, steal);
+
+        agg_user += user; agg_nice += nice; agg_sys += sys; agg_idle += idle;
+        agg_iowait += iowait; agg_irq += irq; agg_softirq += softirq; agg_steal += steal;
+    }
+
+    fprintf(fp, "cpu %llu %llu %llu %llu %llu %llu %llu %llu 0 0\n",
+            agg_user, agg_nice, agg_sys, agg_idle, agg_iowait, agg_irq, agg_softirq, agg_steal);
+
+    fprintf(fp, "intr %llu 0 0 0 0 0 0 0 0 0 0\n", now * 30ULL);
+    fprintf(fp, "ctxt %llu\n", now * 90ULL);
+    fprintf(fp, "btime %lld\n", (long long)(time(NULL) - uptime_sec));
+    fprintf(fp, "processes %llu\n", 4200ULL + (unsigned long long)uptime_sec * 4ULL);
+    fprintf(fp, "procs_running 1\n");
+    fprintf(fp, "procs_blocked 0\n");
+    fprintf(fp, "softirq %llu 0 0 0 0 0 0 0 0 0 0\n", now * 6ULL);
+    fclose(fp);
+    chmod(path, 0444);
+}
+
 static void setup_cpu_sysfs_mask(void) {
     char base[256];
-    char sub[384];
+    char sub[512];
     char fpath[512];
     snprintf(base, sizeof(base), "%s/sys_cpu", PROC_MASK_DIR);
     mkdir(base, 0755);
@@ -337,14 +493,14 @@ static void setup_cpu_sysfs_mask(void) {
         "70\n", "70\n", "70\n", "80\n"
     };
     const char *midrs[8] = {
-        "0x00000000412fd051\n", "0x00000000412fd051\n",
-        "0x00000000412fd051\n", "0x00000000412fd051\n",
-        "0x00000000412fd471\n", "0x00000000412fd471\n",
-        "0x00000000412fd471\n", "0x00000000412fd481\n"
+        "0x00000000410fd460\n", "0x00000000410fd460\n",
+        "0x00000000410fd460\n", "0x00000000410fd460\n",
+        "0x00000000412fd470\n", "0x00000000412fd470\n",
+        "0x00000000412fd470\n", "0x00000000411fd481\n"
     };
 
     for (int i = 0; i < 8; i++) {
-        char cdir[384];
+        char cdir[512];
         char buf[128];
         snprintf(cdir, sizeof(cdir), "%s/cpu%d", base, i);
         mkdir(cdir, 0755);
@@ -507,11 +663,10 @@ static void setup_proc_and_sys_masks(const device_identity_t *id) {
     snprintf(path, sizeof(path), "%s/cpuinfo", PROC_MASK_DIR);
     FILE *fp = fopen(path, "w");
     if (fp) {
-        /* Cores 0..3: Cortex-A510 (part 0xd05), Cores 4..6: Cortex-A710 (part 0xd47), Core 7: Cortex-X2 (part 0xd48) */
-        const char *parts[8] = {
-            "0xd05", "0xd05", "0xd05", "0xd05",
-            "0xd47", "0xd47", "0xd47", "0xd48"
-        };
+        /* Cores 0..3: Cortex-A510 (part 0xd46), Cores 4..6: Cortex-A710 (part 0xd47), Core 7: Cortex-X2 (part 0xd48) */
+        const char *parts[8]    = { "0xd46", "0xd46", "0xd46", "0xd46", "0xd47", "0xd47", "0xd47", "0xd48" };
+        const char *variants[8] = { "0x0",   "0x0",   "0x0",   "0x0",   "0x2",   "0x2",   "0x2",   "0x1" };
+        const int   revs[8]     = { 0,       0,       0,       0,       0,       0,       0,       1 };
         for (int i = 0; i < 8; i++) {
             fprintf(fp,
                 "processor\t: %d\n"
@@ -519,18 +674,33 @@ static void setup_proc_and_sys_masks(const device_identity_t *id) {
                 "Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp\n"
                 "CPU implementer\t: 0x41\n"
                 "CPU architecture\t: 8\n"
-                "CPU variant\t: 0x2\n"
+                "CPU variant\t: %s\n"
                 "CPU part\t: %s\n"
-                "CPU revision\t: 1\n\n",
-                i, parts[i]);
+                "CPU revision\t: %d\n\n",
+                i, variants[i], parts[i], revs[i]);
         }
-        fprintf(fp, "Hardware\t: Samsung EXYNOS2200\n");
-        fprintf(fp, "Revision\t: 000c\n");
+        fprintf(fp, "Hardware\t: Samsung Exynos 2200\n");
+        fprintf(fp, "Revision\t: 0000\n");
         fprintf(fp, "Serial\t\t: %s\n", id->cpu_serial);
         fclose(fp);
         chmod(path, 0444);
         bind_file(path, "/proc/cpuinfo");
     }
+
+    /* 1b. /proc/meminfo - 8 GB Samsung Galaxy S22 memory profile */
+    snprintf(path, sizeof(path), "%s/meminfo", PROC_MASK_DIR);
+    write_meminfo_file(path);
+    bind_file(path, "/proc/meminfo");
+
+    /* 1c. /proc/stat - 8 physical cores (Exynos 2200) instead of host CPUs */
+    snprintf(path, sizeof(path), "%s/stat", PROC_MASK_DIR);
+    write_proc_stat_file(path);
+    bind_file(path, "/proc/stat");
+
+    /* 1d. /proc/uptime - Container-consistent uptime and idle time */
+    snprintf(path, sizeof(path), "%s/uptime", PROC_MASK_DIR);
+    write_uptime_file(path);
+    bind_file(path, "/proc/uptime");
 
     setup_cpu_sysfs_mask();
     setup_thermal_and_power_masks();
@@ -690,8 +860,8 @@ static void apply_early_properties(const device_identity_t *id) {
     run_resetprop("gsm.operator.iso-country", id->operator_country);
     run_resetprop("gsm.operator.isroaming", "false");
     run_resetprop("gsm.network.type", "LTE");
-    run_resetprop("gsm.version.baseband", "S901BXXU2AVF1,S901BXXU2AVF1");
-    run_resetprop("gsm.version.ril-impl", "Samsung RIL v4.0");
+    run_resetprop("gsm.version.baseband", "V9.5.11.0.OEIMIFA");
+    run_resetprop("gsm.version.ril-impl", "Qualcomm RIL 1.0");
     run_resetprop("persist.sys.timezone", id->timezone);
 
     /* Remove any residual container / boot parameter properties */
@@ -708,12 +878,10 @@ static void apply_early_properties(const device_identity_t *id) {
         "ro.boot.use_display_stream",
         "ro.boot.gpu_mode",
         "ro.boot.gpu_node",
-        "ro.boot.redroid_width",
-        "ro.boot.redroid_height",
-        "ro.boot.redroid_dpi",
-        "ro.boot.redroid_fps",
-        "ro.boot.redroid_gpu_mode",
-        "ro.boot.redroid_gpu_node",
+        /* NOTE: ro.boot.redroid_width/height/dpi/fps are intentionally kept
+         * until handle_boot() so SurfaceFlinger/HWComposer can initialize the
+         * display as 1080x2340 @ 120 Hz. handle_boot() removes them after
+         * sys.boot_completed=1. */
         "ro.boot.use_redroid_stream",
         "ro.boot.proxy_url",
         "ro.boot.custom_serial",
@@ -737,16 +905,16 @@ static void handle_early(void) {
     /* Check if first-boot custom overrides were passed via androidboot.* */
     char val[128];
     read_prop_cmd("ro.boot.custom_serial", val, sizeof(val));
-    if (val[0]) strncpy(id.serial_no, val, sizeof(id.serial_no) - 1);
+    if (val[0]) snprintf(id.serial_no, sizeof(id.serial_no), "%s", val);
 
     read_prop_cmd("ro.boot.custom_android_id", val, sizeof(val));
-    if (val[0]) strncpy(id.android_id, val, sizeof(id.android_id) - 1);
+    if (val[0]) snprintf(id.android_id, sizeof(id.android_id), "%s", val);
 
     read_prop_cmd("ro.boot.custom_imei", val, sizeof(val));
-    if (val[0]) strncpy(id.imei1, val, sizeof(id.imei1) - 1);
+    if (val[0]) snprintf(id.imei1, sizeof(id.imei1), "%s", val);
 
     read_prop_cmd("ro.boot.custom_timezone", val, sizeof(val));
-    if (val[0]) strncpy(id.timezone, val, sizeof(id.timezone) - 1);
+    if (val[0]) snprintf(id.timezone, sizeof(id.timezone), "%s", val);
 
     read_prop_cmd("ro.boot.proxy_url", val, sizeof(val));
     if (val[0]) {
@@ -804,9 +972,27 @@ static void handle_boot(void) {
 
     delete_prop("ro.ndk_translation.version");
     delete_prop("gralloc.gbm.device");
+    delete_prop("sys.gpu.drm.device");
 
     /* Mask debuggable property to 0 for strict anti-detect */
     run_resetprop("ro.debuggable", "0");
+
+    /* Samsung retail device identity / security properties */
+    run_resetprop("ro.product.first_api_level", "31");
+    run_resetprop("ro.product.vendor.api_level", "31");
+    run_resetprop("ro.board.api_level", "31");
+    run_resetprop("ro.soc.manufacturer", "Samsung");
+    run_resetprop("ro.soc.model", "Exynos 2200");
+    run_resetprop("ro.hardware.chipname", "exynos2200");
+    run_resetprop("ro.hardware", "exynos2200");
+    run_resetprop("ro.crypto.state", "encrypted");
+    run_resetprop("ro.crypto.type", "file");
+    run_resetprop("ro.boot.veritymode", "enforcing");
+    run_resetprop("ro.boot.selinux", "enforcing");
+    run_resetprop("ro.build.selinux", "1");
+    run_resetprop("ro.config.low_ram", "false");
+    run_resetprop("ro.zygote", "zygote64_32");
+    run_resetprop("ro.adb.secure", "1");
 
     /* Clean up redroid-specific boot properties */
     delete_prop("ro.boot.redroid_gpu_mode");
@@ -817,7 +1003,7 @@ static void handle_boot(void) {
     delete_prop("ro.boot.redroid_dpi");
 
     /* Apply Android Settings database values for consistent identity */
-    char cmd[512];
+    char cmd[768];
     snprintf(cmd, sizeof(cmd),
         "/system/bin/settings put secure android_id %s;"
         "/system/bin/settings put global device_name 'Galaxy S22';"
@@ -825,12 +1011,15 @@ static void handle_boot(void) {
         "/system/bin/settings put global adb_enabled 1;"
         "/system/bin/settings put global development_settings_enabled 0;"
         "/system/bin/settings put global http_proxy :0;"
-        "/system/bin/wm size 1080x1920;"
-        "/system/bin/wm density 420;"
-        "/system/bin/setprop service.adb.tcp.port 5555;"
-        "/system/bin/setprop ctl.restart adbd;",
+        "/system/bin/settings put global device_provisioned 1;"
+        "/system/bin/settings put secure user_setup_complete 1;"
+        "/system/bin/pm disable com.google.android.setupwizard 2>/dev/null || true;"
+        "/system/bin/wm size 1080x2340;"
+        "/system/bin/wm density 420;",
         id.android_id);
-    system(cmd);
+    if (system(cmd) != 0) {
+        /* logged if needed */
+    }
     run_resetprop("sys.usb.config", "none");
     run_resetprop("sys.usb.state", "none");
     run_resetprop("persist.sys.usb.config", "none");
@@ -844,10 +1033,16 @@ static void handle_boot(void) {
         }
     }
 
-    /* Background loop for realistic battery telemetry */
+    /* Background loop for realistic battery / memory / CPU / uptime telemetry */
     seed_rng();
     int level = rand_range(76, 89);
     int temp = rand_range(314, 326);
+    char mem_path[256];
+    char stat_path[256];
+    char uptime_path[256];
+    snprintf(mem_path, sizeof(mem_path), "%s/meminfo", PROC_MASK_DIR);
+    snprintf(stat_path, sizeof(stat_path), "%s/stat", PROC_MASK_DIR);
+    snprintf(uptime_path, sizeof(uptime_path), "%s/uptime", PROC_MASK_DIR);
     while (1) {
         snprintf(cmd, sizeof(cmd),
             "/system/bin/dumpsys battery set ac 0;"
@@ -857,7 +1052,12 @@ static void handle_boot(void) {
             "/system/bin/dumpsys battery set level %d;"
             "/system/bin/dumpsys battery set temp %d;",
             level, temp);
-        system(cmd);
+        if (system(cmd) != 0) {}
+
+        /* Refresh masked memory, CPU, and uptime counters with organic values */
+        write_meminfo_file(mem_path);
+        write_proc_stat_file(stat_path);
+        write_uptime_file(uptime_path);
 
         sleep(45);
         temp += rand_range(-3, 3);

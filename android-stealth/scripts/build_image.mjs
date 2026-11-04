@@ -119,7 +119,7 @@ function generatePartitionBuildProps() {
     ['ro.zygote', 'zygote64_32'],
     ['ro.debuggable', '1'],
     ['ro.secure', '1'],
-    ['ro.adb.secure', '0'],
+    ['ro.adb.secure', '1'],
     ['service.adb.tcp.port', '5555'],
     ['ro.build.selinux', '1'],
   ]);
@@ -817,11 +817,12 @@ function embedDefaultApks() {
 }
 
 function writeDockerfileAndBuild() {
-  console.log('[6/6] Generating Dockerfile and building image geenjutsu/android12-camoufox:latest...');
+  console.log('[6/6] Generating Dockerfile and building image geenjutsu/android12-camoufox:latest (v1.3 sem GApps)...');
   const dockerfile = [
     'FROM redroid/redroid:12.0.0-latest',
     'LABEL org.opencontainers.image.source=https://github.com/IluminCloud-Applications/geenjutsu',
     '',
+    '# Geenjutsu stealth overlay',
     'COPY build/overlay/ /',
     'RUN ["/vendor/bin/image_cleaner"]',
     '',
@@ -845,7 +846,7 @@ function writeDockerfileAndBuild() {
     env: dockerEnv,
   });
 
-  execSync('docker tag geenjutsu/android12-camoufox:latest ghcr.io/ilumincloud-applications/geenjutsu-android:1.0', {
+  execSync('docker tag geenjutsu/android12-camoufox:latest ghcr.io/ilumincloud-applications/geenjutsu-android:1.3', {
     cwd: ROOT_DIR,
     stdio: 'inherit',
     env: dockerEnv,
@@ -856,7 +857,7 @@ function writeDockerfileAndBuild() {
     env: dockerEnv,
   });
 
-  console.log('Successfully built and tagged geenjutsu/android12-camoufox:latest and ghcr.io/ilumincloud-applications/geenjutsu-android:1.0!');
+  console.log('Successfully built and tagged geenjutsu/android12-camoufox:latest and ghcr.io/ilumincloud-applications/geenjutsu-android:1.3!');
 }
 
 function ensureInspectFiles() {

@@ -232,9 +232,10 @@ export class RedroidManager {
 
   /**
    * Resolve inteligentemente a imagem Android Stealth própria:
-   * 1. Imagem no GHCR versão específica tag 1.0 (local ou pull)
-   * 2. Imagem no GHCR versão latest
+   * 1. Imagem no GHCR versão específica tag 1.3 (se já baixada localmente)
+   * 2. Tenta fazer pull da versão específica 1.3 do GHCR
    * 3. Imagem local compilada (geenjutsu/android12-camoufox:latest)
+   * 4. Imagem em cache latest do GHCR
    */
   private static async resolveStealthImage(): Promise<string> {
     const ghcrCheck = await this.execAsync(`docker image inspect ${ANDROID_STEALTH_CONFIG.REMOTE_IMAGE}`);
@@ -242,23 +243,25 @@ export class RedroidManager {
       return ANDROID_STEALTH_CONFIG.REMOTE_IMAGE;
     }
 
-    const ghcrLatestCheck = await this.execAsync(`docker image inspect ${ANDROID_STEALTH_CONFIG.REMOTE_IMAGE_LATEST}`);
-    if (ghcrLatestCheck.code === 0) {
-      return ANDROID_STEALTH_CONFIG.REMOTE_IMAGE_LATEST;
-    }
-
-    const localCheck = await this.execAsync(`docker image inspect ${ANDROID_STEALTH_CONFIG.LOCAL_IMAGE}`);
-    if (localCheck.code === 0) {
-      return ANDROID_STEALTH_CONFIG.LOCAL_IMAGE;
-    }
-
+    // Se a versão exata (1.3) ainda não está no Docker local, baixa do GHCR
     console.log(`[RedroidManager] Baixando imagem Android Stealth do GHCR (${ANDROID_STEALTH_CONFIG.REMOTE_IMAGE})...`);
     const pullResult = await this.execAsync(`docker pull ${ANDROID_STEALTH_CONFIG.REMOTE_IMAGE}`, 300000);
     if (pullResult.code === 0) {
       return ANDROID_STEALTH_CONFIG.REMOTE_IMAGE;
     }
 
-    return ANDROID_STEALTH_CONFIG.LOCAL_IMAGE;
+    // Fallback: imagem local de desenvolvimento ou cache anterior
+    const localCheck = await this.execAsync(`docker image inspect ${ANDROID_STEALTH_CONFIG.LOCAL_IMAGE}`);
+    if (localCheck.code === 0) {
+      return ANDROID_STEALTH_CONFIG.LOCAL_IMAGE;
+    }
+
+    const ghcrLatestCheck = await this.execAsync(`docker image inspect ${ANDROID_STEALTH_CONFIG.REMOTE_IMAGE_LATEST}`);
+    if (ghcrLatestCheck.code === 0) {
+      return ANDROID_STEALTH_CONFIG.REMOTE_IMAGE_LATEST;
+    }
+
+    return ANDROID_STEALTH_CONFIG.REMOTE_IMAGE;
   }
 
   /**
@@ -360,10 +363,26 @@ export class RedroidManager {
       const containerName = `geenjutsu-android-${profileId}`;
       const volumeName = `geenjutsu-android-data-${profileId}`;
 
-      // 1. Verifica se o container já existe no Docker
-      const inspectCheck = await this.execAsync(`docker inspect --format '{{.State.Status}}' ${containerName}`);
-      const containerExists = inspectCheck.code === 0;
-      const containerStatus = containerExists ? inspectCheck.stdout.trim() : '';
+      const stealthImage = await this.resolveStealthImage();
+
+      // 1. Verifica se o container já existe no Docker e qual imagem utiliza
+      const inspectCheck = await this.execAsync(`docker inspect --format '{{.State.Status}}|{{.Image}}' ${containerName}`);
+      let containerExists = inspectCheck.code === 0;
+      let [containerStatus, currentImageId] = containerExists ? inspectCheck.stdout.trim().split('|') : ['', ''];
+
+      // Se o container já existe mas está com imagem de sistema desatualizada (ex: imagem antiga sem GApps)
+      // Remove apenas a camada efêmera do container e o recria com a nova imagem, preservando 100% do volume /data
+      if (containerExists) {
+        const expectedImageCheck = await this.execAsync(`docker inspect --format '{{.Id}}' ${stealthImage}`);
+        if (expectedImageCheck.code === 0 && currentImageId && currentImageId !== expectedImageCheck.stdout.trim()) {
+          console.log(
+            `[RedroidManager] Container ${containerName} está com imagem desatualizada (${currentImageId.slice(0, 19)} vs ${expectedImageCheck.stdout.trim().slice(0, 19)}). ` +
+            `Atualizando para a nova imagem (${stealthImage}) preservando 100% dos dados do perfil no volume ${volumeName}...`
+          );
+          await this.execAsync(`docker rm -f ${containerName}`, 10000);
+          containerExists = false;
+        }
+      }
 
       // Se o container já está RODANDO no Docker (ex: após reabrir a janela/aplicativo)
       if (containerExists && containerStatus === 'running') {
@@ -489,7 +508,6 @@ export class RedroidManager {
         }
       }
 
-      const stealthImage = await this.resolveStealthImage();
       const width = profile.width || ANDROID_STEALTH_CONFIG.DEVICE.width;
       const height = profile.height || ANDROID_STEALTH_CONFIG.DEVICE.height;
       const dpi = profile.dpi || ANDROID_STEALTH_CONFIG.DEVICE.dpi;
@@ -533,8 +551,8 @@ export class RedroidManager {
         DataStore.write({ profiles: updated });
       } catch {}
 
-      // Configuração de GPU do host (utiliza aceleração nativa via render node do host)
-      const gpuArgs = this.getGpuArgs();
+      // Configuração de GPU do host (utiliza aceleração nativa via render node do host ou software guest)
+      const { args: gpuArgs, mountDri } = this.getGpuArgs();
 
       // Configuração de proxy transparente (secnetd) e de sistema
       const proxyBootArgs: string[] = [];
@@ -563,7 +581,7 @@ export class RedroidManager {
         `androidboot.custom_timezone=${timezone}`,
       ];
 
-      const driFlag = fs.existsSync('/dev/dri') ? '--device /dev/dri:/dev/dri' : '';
+      const driFlag = mountDri && fs.existsSync('/dev/dri') ? '--device /dev/dri:/dev/dri' : '';
 
       // Tenta executar docker run com retry em caso de porta ocupada inesperada
       let runResult: { stdout: string; stderr: string; code: number } = { stdout: '', stderr: '', code: 1 };
@@ -583,12 +601,12 @@ export class RedroidManager {
           `-p ${adbPort}:5555`,
           `--mac-address ${macAddress}`,
           '--shm-size=1g',
+          ...this.getCpuSetArgs(),
           stealthImage,
           `androidboot.redroid_width=${width}`,
           `androidboot.redroid_height=${height}`,
           `androidboot.redroid_dpi=${dpi}`,
-          'androidboot.redroid_fps=60',
-          'ro.adb.secure=0',
+          'androidboot.redroid_fps=120',
           ...gpuArgs,
           ...proxyBootArgs,
           ...customBootArgs,
@@ -836,27 +854,64 @@ export class RedroidManager {
   }
 
   /**
-   * Usa a GPU do host via Mesa quando disponível (AMD / Intel), garantindo fluidez e aceleração máxima de 60 FPS.
+   * Usa a GPU do host via Mesa quando disponível (AMD / Intel), garantindo fluidez e aceleração máxima de 60/120 FPS.
    * O nome da placa do PC é 100% mascarado (reportando Samsung Xclipse 920 nativo na imagem).
+   * Em qualquer outro caso (Windows/WSL2/Nvidia/VM ou ausência de render node), força o modo 'guest' (SwiftShader).
+   * O modo 'guest' elimina 100% dos riscos de tela preta causados por falha na inicialização da GPU pelo Redroid.
    */
-  private static getGpuArgs(): string[] {
+  private static getGpuArgs(): { args: string[]; mountDri: boolean } {
+    if (process.platform === 'linux') {
+      try {
+        const drm = '/sys/class/drm';
+        if (fs.existsSync(drm) && fs.existsSync('/dev/dri')) {
+          const nodes = fs.readdirSync(drm).filter(n => /^renderD\d+$/.test(n));
+          for (const node of nodes) {
+            const driDev = `/dev/dri/${node}`;
+            if (!fs.existsSync(driDev)) continue;
+            const vendorPath = path.join(drm, node, 'device', 'vendor');
+            if (!fs.existsSync(vendorPath)) continue;
+            const vendor = fs.readFileSync(vendorPath, 'utf8').trim().toLowerCase();
+            // 0x1002 = AMD, 0x8086 = Intel
+            if (vendor === '0x1002' || vendor === '0x8086') {
+              return {
+                args: ['androidboot.redroid_gpu_mode=host', `androidboot.redroid_gpu_node=${driDev}`],
+                mountDri: true,
+              };
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[RedroidManager] Erro ao inspecionar nós DRI para aceleração de GPU:', err);
+      }
+    }
+    // Fallback seguro: modo guest software evita tela preta em Windows/WSL2/Nvidia/VMs
+    return {
+      args: ['androidboot.redroid_gpu_mode=guest'],
+      mountDri: false,
+    };
+  }
+
+  /**
+   * Restringe o container a no máximo 8 CPUs físicas. Isso faz com que
+   * sched_getaffinity()/nproc()/Runtime.availableProcessors() enxerguem
+   * exatamente os 8 núcleos do Exynos 2200, em vez dos núcleos do host.
+   */
+  private static getCpuSetArgs(): string[] {
     if (process.platform !== 'linux') return [];
     try {
-      const drm = '/sys/class/drm';
-      if (!fs.existsSync(drm)) return [];
-      const nodes = fs.readdirSync(drm).filter(n => /^renderD\d+$/.test(n));
-      for (const node of nodes) {
-        if (!fs.existsSync(`/dev/dri/${node}`)) continue;
-        const vendorPath = path.join(drm, node, 'device', 'vendor');
-        if (!fs.existsSync(vendorPath)) continue;
-        const vendor = fs.readFileSync(vendorPath, 'utf8').trim().toLowerCase();
-        // 0x1002 = AMD, 0x8086 = Intel
-        if (vendor === '0x1002' || vendor === '0x8086') {
-          return ['androidboot.redroid_gpu_mode=host', `androidboot.redroid_gpu_node=/dev/dri/${node}`];
-        }
+      const online = fs.readFileSync('/sys/devices/system/cpu/online', 'utf8').trim();
+      const cpus: number[] = [];
+      for (const part of online.split(',')) {
+        const [a, b] = part.split('-').map((v) => parseInt(v, 10));
+        if (Number.isNaN(a)) continue;
+        const end = Number.isNaN(b) ? a : b;
+        for (let i = a; i <= end && cpus.length < 8; i++) cpus.push(i);
+      }
+      if (cpus.length >= 8) {
+        return [`--cpuset-cpus=${cpus.slice(0, 8).join(',')}`];
       }
     } catch {}
-    return ['androidboot.redroid_gpu_mode=auto'];
+    return [];
   }
 
   private static async applyWebRtcLeakProtection(containerId: string): Promise<void> {

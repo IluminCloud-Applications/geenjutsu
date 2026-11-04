@@ -112,7 +112,7 @@ export const ProfileTable: React.FC = () => {
                     <i className={isTrashView ? 'ri-delete-bin-line text-xl text-[var(--muted)]' : 'ri-folder-open-line text-xl text-[var(--muted)]'} />
                   </div>
                   <span className="text-[12.5px] text-[var(--muted)] font-medium">
-                    {isTrashView ? (t.table.emptyTrashFolder || 'Lixeira vazia') : t.table.emptyProfiles}
+                    {isTrashView ? ((t.table as any).emptyTrashFolder || 'Lixeira vazia') : t.table.emptyProfiles}
                   </span>
                   {!isTrashView && (
                     <Button

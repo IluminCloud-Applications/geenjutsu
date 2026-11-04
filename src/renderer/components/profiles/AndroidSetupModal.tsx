@@ -225,8 +225,8 @@ export const AndroidSetupModal: React.FC<AndroidSetupModalProps> = ({
               <span>Ambiente Windows (Requer WSL2)</span>
             </div>
             <p className="text-[11.5px] text-[var(--muted-fg)] leading-relaxed">
-              O emulador Android roda containers nativos através do <strong>WSL2</strong> (Subsistema do Windows para Linux).
-              Caso ainda não tenha o WSL2 ativo, basta clicar em <strong>Instalar WSL2</strong> abaixo.
+              O emulador Android roda containers nativos através do <strong>WSL2</strong>.
+              O Geenjutsu automatiza a configuração do WSL2 e o download do kernel com o módulo Binder IPC necessário.
             </p>
           </div>
         ) : isLinux ? (

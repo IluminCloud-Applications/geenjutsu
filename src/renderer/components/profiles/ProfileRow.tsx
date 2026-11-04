@@ -49,6 +49,13 @@ export const ProfileRow: React.FC<ProfileRowProps> = ({
   const { t } = useI18n();
   const [isEditingNotes, setIsEditingNotes] = useState(false);
   const [noteValue, setNoteValue] = useState(profile.notes || '');
+  const isCancellingNotesRef = React.useRef(false);
+
+  useEffect(() => {
+    if (!isEditingNotes) {
+      setNoteValue(profile.notes || '');
+    }
+  }, [profile.notes, isEditingNotes]);
 
   const isExempt = sessionExemptProfileIds.includes(profile.id);
   const shouldBlurName = privacyConfig.blurName && !isExempt;
@@ -77,8 +84,18 @@ export const ProfileRow: React.FC<ProfileRowProps> = ({
   }, []);
 
   const handleSaveNotes = () => {
-    // update profile logic omitted for brevity in UI design phase
+    if (isCancellingNotesRef.current) {
+      isCancellingNotesRef.current = false;
+      return;
+    }
     setIsEditingNotes(false);
+    const trimmed = noteValue.trim();
+    if (trimmed !== (profile.notes || '')) {
+      updateProfile({
+        id: profile.id,
+        notes: trimmed,
+      });
+    }
   };
 
   const getPlatformIcon = () => {
@@ -425,16 +442,26 @@ export const ProfileRow: React.FC<ProfileRowProps> = ({
                 value={noteValue}
                 onChange={e => setNoteValue(e.target.value)}
                 onBlur={handleSaveNotes}
+                onClick={e => e.stopPropagation()}
                 onKeyDown={e => {
-                  if (e.key === 'Enter') handleSaveNotes();
-                  if (e.key === 'Escape') setIsEditingNotes(false);
+                  if (e.key === 'Enter') {
+                    e.currentTarget.blur();
+                  } else if (e.key === 'Escape') {
+                    isCancellingNotesRef.current = true;
+                    setNoteValue(profile.notes || '');
+                    setIsEditingNotes(false);
+                  }
                 }}
                 className="w-full bg-[var(--muted-bg)] border border-[var(--border)] rounded-md px-2 py-1 text-[12px] text-[var(--foreground)] focus:outline-none focus:border-red-500/60 focus:ring-1 focus:ring-red-500/10"
               />
             ) : (
               <span
-                onClick={() => {
-                  if (!shouldBlurNotes) setIsEditingNotes(true);
+                onClick={e => {
+                  e.stopPropagation();
+                  if (!shouldBlurNotes) {
+                    setNoteValue(profile.notes || '');
+                    setIsEditingNotes(true);
+                  }
                 }}
                 className={clsx(
                   'cursor-text hover:text-[var(--foreground)] transition-colors inline-block w-full truncate',
