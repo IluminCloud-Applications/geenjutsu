@@ -59,6 +59,7 @@ export class DependencyService {
         timeout: timeoutMs,
         env: {
           ...process.env,
+          ...(process.platform === 'win32' ? { WSL_UTF8: '1' } : {}),
           ...(hasDockerSock ? { DOCKER_HOST: 'unix:///var/run/docker.sock', DOCKER_CONTEXT: 'default' } : {}),
         },
       }, (error, stdout, stderr) => {
@@ -191,6 +192,42 @@ export class DependencyService {
     return item;
   }
 
+  private static readonly WSL_INTERNAL_DISTROS = new Set([
+    'docker-desktop',
+    'docker-desktop-data',
+  ]);
+
+  /**
+   * Identifica uma distribuição Linux real no WSL2 (ignorando distros internas do Docker Desktop)
+   * e informa se a distribuição padrão atual do WSL está apontando para o Docker Desktop.
+   */
+  private static async getTargetWslDistro(): Promise<{ distro: string | null; defaultIsDocker: boolean }> {
+    const listRes = await this.execAsync('wsl -l -q', 15000);
+    if (listRes.code !== 0 || !listRes.stdout) {
+      return { distro: null, defaultIsDocker: false };
+    }
+
+    const distros = listRes.stdout
+      .replace(/\0/g, '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    if (distros.length === 0) {
+      return { distro: null, defaultIsDocker: false };
+    }
+
+    const defaultIsDocker = this.WSL_INTERNAL_DISTROS.has(distros[0].toLowerCase());
+    const realDistros = distros.filter((d) => !this.WSL_INTERNAL_DISTROS.has(d.toLowerCase()));
+
+    if (realDistros.length === 0) {
+      return { distro: null, defaultIsDocker };
+    }
+
+    const ubuntu = realDistros.find((d) => d.toLowerCase().startsWith('ubuntu'));
+    return { distro: ubuntu || realDistros[0], defaultIsDocker };
+  }
+
   private static async checkBinder(os: string): Promise<DependencyItem> {
     const item: DependencyItem = {
       id: 'binder',
@@ -229,9 +266,18 @@ export class DependencyService {
     } else if (os === 'win32') {
       const wsl = await this.execAsync('wsl --status', 20000);
       if (wsl.code === 0) {
+        const { distro } = await this.getTargetWslDistro();
+        if (!distro) {
+          item.status = 'missing';
+          item.version = 'Sem Distro Linux';
+          item.error = 'WSL2 ativo, mas nenhuma distro Linux (ex: Ubuntu) foi encontrada além do Docker Desktop.';
+          item.actionLabel = 'Instalar Kernel Binder';
+          return item;
+        }
+
         // Valida se o kernel do WSL2 possui os nós do Binder disponíveis ou suporte em /proc/filesystems
         const wslBinder = await this.execAsync(
-          'wsl -e sh -c "grep -w binder /proc/filesystems 2>/dev/null || ls -d /dev/binder* /dev/binderfs 2>/dev/null"',
+          `wsl -d "${distro}" -e sh -c "grep -w binder /proc/filesystems 2>/dev/null || ls -d /dev/binder* /dev/binderfs 2>/dev/null"`,
           25000
         );
         const hasBinder = wslBinder.code === 0 && (wslBinder.stdout.includes('binder') || wslBinder.stdout.includes('binderfs'));
@@ -430,12 +476,29 @@ export class DependencyService {
 
     this.emitter.emit('log', '=== Instalação Automatizada do Kernel Binder para WSL2 (Windows) ===');
 
-    // 1. Valida se o WSL2 está instalado
+    // 1. Valida se o WSL2 está instalado e se existe uma distro Linux real (evita cair em docker-desktop)
     const wslCheck = await this.execAsync('wsl --status', 20000);
     if (wslCheck.code !== 0) {
       const msg = 'WSL2 não está instalado ou inicializado. Clique em "Instalar WSL2" primeiro.';
       this.emitter.emit('log', `[ERRO] ${msg}`);
       return { success: false, log: msg };
+    }
+
+    const { distro, defaultIsDocker } = await this.getTargetWslDistro();
+    if (!distro) {
+      const msg =
+        'Nenhuma distribuição Linux (ex: Ubuntu) encontrada no WSL2. ' +
+        'O Docker Desktop cria apenas distros internas. Instale o Ubuntu pela Microsoft Store ou execute "wsl --install -d Ubuntu" no PowerShell e tente novamente.';
+      this.emitter.emit('log', `[ERRO] ${msg}`);
+      return { success: false, log: msg };
+    }
+
+    if (defaultIsDocker) {
+      this.emitter.emit('log', `Distro padrão do WSL2 estava em "docker-desktop". Ajustando padrão para "${distro}"...`);
+      const setDefaultRes = await this.execAsync(`wsl --set-default "${distro}"`, 15000);
+      if (setDefaultRes.code !== 0 && setDefaultRes.stderr) {
+        this.emitter.emit('log', `[AVISO] Não foi possível alterar a distro padrão: ${setDefaultRes.stderr}`);
+      }
     }
 
     // 2. Garante o diretório do kernel
@@ -537,10 +600,11 @@ export class DependencyService {
 
     await new Promise((r) => setTimeout(r, 2500));
 
-    // 6. Monta binderfs e configura nós e fstab dentro do WSL
-    this.emitter.emit('log', 'Inicializando WSL2 e configurando nós do Binder IPC...');
+    // 6. Monta binderfs e configura nós e fstab dentro da distro Linux alvo
+    const wslPrefix = `wsl -d "${distro}"`;
+    this.emitter.emit('log', `Inicializando WSL2 (${distro}) e configurando nós do Binder IPC...`);
     const setupWslCmd =
-      'wsl -u root -e sh -c "' +
+      `${wslPrefix} -u root -e sh -c "` +
       'mkdir -p /dev/binderfs && ' +
       '(grep -q \'binder /dev/binderfs\' /etc/fstab 2>/dev/null || echo \'binder /dev/binderfs binder defaults,nofail 0 0\' >> /etc/fstab) && ' +
       'mount -t binder binder /dev/binderfs 2>/dev/null || true; ' +
@@ -555,7 +619,7 @@ export class DependencyService {
 
     // 7. Validação final
     const verifyRes = await this.execAsync(
-      'wsl -e sh -c "grep -w binder /proc/filesystems 2>/dev/null || ls -d /dev/binder* /dev/binderfs 2>/dev/null"',
+      `${wslPrefix} -e sh -c "grep -w binder /proc/filesystems 2>/dev/null || ls -d /dev/binder* /dev/binderfs 2>/dev/null"`,
       30000
     );
     const hasBinder = verifyRes.code === 0 && (verifyRes.stdout.includes('binder') || verifyRes.stdout.includes('binderfs'));
@@ -565,7 +629,7 @@ export class DependencyService {
       this.emitter.emit('log', `[SUCESSO] ${successMsg}`);
       return { success: true, log: successMsg };
     } else {
-      const kernelVersionCheck = await this.execAsync('wsl -e uname -r', 15000);
+      const kernelVersionCheck = await this.execAsync(`${wslPrefix} -e uname -r`, 15000);
       const isCustomKernel =
         kernelVersionCheck.stdout.toLowerCase().includes('damru') ||
         kernelVersionCheck.stdout.toLowerCase().includes('rolling') ||

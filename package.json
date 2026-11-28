@@ -1,6 +1,6 @@
 {
   "name": "geenjutsu",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Geenjutsu - Advanced Anti-Detect Browser Studio",
   "main": "dist-electron/main.js",
   "type": "module",
